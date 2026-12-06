@@ -1,0 +1,293 @@
+package com.urdms.agent;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.onvoid.webrtc.*;
+import dev.onvoid.webrtc.media.audio.HeadlessAudioDeviceModule;
+import dev.onvoid.webrtc.media.video.VideoContentHint;
+import dev.onvoid.webrtc.media.video.VideoDesktopSource;
+import dev.onvoid.webrtc.media.video.VideoTrack;
+import dev.onvoid.webrtc.media.video.desktop.DesktopSource;
+import dev.onvoid.webrtc.media.video.desktop.ScreenCapturer;
+
+import java.awt.*;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.StringSelection;
+import java.nio.ByteBuffer;
+import java.util.*;
+import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+
+/**
+ * One WebRTC remote-desktop session: streams the desktop as a video track and receives
+ * input on two data channels ("input" reliable/ordered, "mouse" unordered/no-retransmit).
+ * The agent is the offerer; the console answers.
+ */
+public final class RemoteSession {
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static PeerConnectionFactory factory;
+
+    private final String id;
+    private final boolean control;
+    private final Consumer<Map<String, Object>> signalOut;
+    private final Runnable onClosed;
+    private RTCPeerConnection pc;
+    private VideoDesktopSource source;
+    private VideoTrack track;
+    private RTCDataChannel input;
+    private RTCDataChannel mouse;
+    private final List<RTCIceCandidate> pendingRemote = new ArrayList<>();
+    private boolean remoteSet;
+    private volatile boolean closed;
+    private final ScheduledExecutorService clipboardPoller = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "clipboard-sync");
+        t.setDaemon(true);
+        return t;
+    });
+    private volatile String lastClipboard;
+
+    public RemoteSession(String id, String viewer, boolean control, JsonNode iceServers,
+                         Consumer<Map<String, Object>> signalOut, Runnable onClosed) {
+        this.id = id;
+        this.control = control;
+        this.signalOut = signalOut;
+        this.onClosed = onClosed;
+        SessionBanner.add(id, (control ? "Remote control by " : "Screen viewed by ") + viewer);
+        start(iceServers);
+    }
+
+    private static synchronized PeerConnectionFactory factory() {
+        if (factory == null) factory = new PeerConnectionFactory(new HeadlessAudioDeviceModule());
+        return factory;
+    }
+
+    private void start(JsonNode iceServers) {
+        RTCConfiguration cfg = new RTCConfiguration();
+        if (iceServers != null && iceServers.isArray()) {
+            for (JsonNode s : iceServers) {
+                RTCIceServer ice = new RTCIceServer();
+                ice.urls = new ArrayList<>();
+                JsonNode urls = s.get("urls");
+                if (urls != null && urls.isArray()) urls.forEach(u -> ice.urls.add(u.asText()));
+                else if (urls != null) ice.urls.add(urls.asText());
+                if (s.hasNonNull("username")) ice.username = s.get("username").asText();
+                if (s.hasNonNull("credential")) ice.password = s.get("credential").asText();
+                cfg.iceServers.add(ice);
+            }
+        }
+
+        pc = factory().createPeerConnection(cfg, new PeerConnectionObserver() {
+            @Override
+            public void onIceCandidate(RTCIceCandidate c) {
+                signal("ice", Map.of("candidate", Map.of("candidate", c.sdp, "sdpMid", c.sdpMid, "sdpMLineIndex", c.sdpMLineIndex)));
+            }
+
+            @Override
+            public void onConnectionChange(RTCPeerConnectionState state) {
+                Log.info("Session " + id + " state " + state);
+                if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) close(true);
+            }
+        });
+
+        // Screen source: one monitor -> that monitor; several -> full virtual desktop (id -1),
+        // which matches InputInjector's virtual-desk coordinate space.
+        ScreenCapturer capturer = new ScreenCapturer();
+        List<DesktopSource> screens = capturer.getDesktopSources();
+        capturer.dispose();
+        long sourceId = screens.size() == 1 ? screens.get(0).id : -1;
+        source = new VideoDesktopSource();
+        source.setFrameRate(30);
+        source.setMaxFrameSize(2560, 1600);
+        source.setSourceId(sourceId, false);
+        source.start();
+
+        track = factory().createVideoTrack("screen", source);
+        track.setContentHint(VideoContentHint.DETAIL);
+        RTCRtpSender sender = pc.addTrack(track, List.of("desktop"));
+        try {
+            RTCRtpSendParameters p = sender.getParameters();
+            p.degradationPreference = RTCDegradationPreference.MAINTAIN_RESOLUTION;
+            for (RTCRtpEncodingParameters e : p.encodings) {
+                e.maxBitrate = 8_000_000;
+                e.maxFramerate = 30.0;
+            }
+            sender.setParameters(p);
+        } catch (Exception e) {
+            Log.warn("Could not set encoder parameters: " + e.getMessage());
+        }
+
+        RTCDataChannelInit reliable = new RTCDataChannelInit();
+        reliable.ordered = true;
+        reliable.maxRetransmits = -1;
+        reliable.maxPacketLifeTime = -1;
+        reliable.id = -1;
+        input = pc.createDataChannel("input", reliable);
+        input.registerObserver(observer(input));
+
+        RTCDataChannelInit lossy = new RTCDataChannelInit();
+        lossy.ordered = false;
+        lossy.maxRetransmits = 0;
+        lossy.maxPacketLifeTime = -1;
+        lossy.id = -1;
+        mouse = pc.createDataChannel("mouse", lossy);
+        mouse.registerObserver(observer(mouse));
+
+        pc.createOffer(new RTCOfferOptions(), new CreateSessionDescriptionObserver() {
+            @Override
+            public void onSuccess(RTCSessionDescription d) {
+                pc.setLocalDescription(d, new SetSessionDescriptionObserver() {
+                    @Override public void onSuccess() { signal("offer", Map.of("sdp", d.sdp)); }
+                    @Override public void onFailure(String err) { Log.warn("setLocalDescription: " + err); close(true); }
+                });
+            }
+
+            @Override
+            public void onFailure(String err) {
+                Log.warn("createOffer: " + err);
+                close(true);
+            }
+        });
+
+        if (control) clipboardPoller.scheduleWithFixedDelay(this::pushClipboard, 1, 1, TimeUnit.SECONDS);
+    }
+
+    private RTCDataChannelObserver observer(RTCDataChannel ch) {
+        return new RTCDataChannelObserver() {
+            @Override public void onBufferedAmountChange(long previous) { }
+            @Override public void onStateChange() {
+                if (ch == input && ch.getState() == RTCDataChannelState.OPEN) {
+                    Rectangle r = SystemInfo.virtualDesktop();
+                    send(Map.of("t", "info", "control", control, "monitors", SystemInfo.monitorCount(),
+                            "width", r.width, "height", r.height));
+                }
+            }
+            @Override public void onMessage(RTCDataChannelBuffer buf) {
+                if (!control) return; // view-only sessions ignore all input
+                try {
+                    byte[] b = new byte[buf.data.remaining()];
+                    buf.data.get(b);
+                    handleInput(JSON.readTree(b));
+                } catch (Exception e) {
+                    Log.warn("Bad input message: " + e.getMessage());
+                }
+            }
+        };
+    }
+
+    private void handleInput(JsonNode m) {
+        switch (m.path("t").asText()) {
+            case "move" -> InputInjector.move(m.path("x").asDouble(), m.path("y").asDouble());
+            case "down", "up" -> {
+                if (m.has("x")) InputInjector.move(m.path("x").asDouble(), m.path("y").asDouble());
+                InputInjector.button(m.path("b").asInt(0), "down".equals(m.path("t").asText()));
+            }
+            case "wheel" -> InputInjector.wheel(m.path("dx").asDouble(0), m.path("dy").asDouble(0));
+            case "key" -> InputInjector.hidKey(m.path("code").asLong(), m.path("down").asBoolean());
+            case "text" -> InputInjector.text(m.path("s").asText());
+            case "special" -> special(m.path("k").asText());
+            case "clip" -> {
+                String s = m.path("s").asText();
+                lastClipboard = s;
+                EventQueue.invokeLater(() -> {
+                    try { Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(s), null); }
+                    catch (Exception ignored) { }
+                });
+            }
+            default -> { }
+        }
+    }
+
+    /** Shortcuts that mobile controllers can't type directly. */
+    private static void special(String k) {
+        switch (k) {
+            // Ctrl+Alt+Del (secure attention sequence) can't be injected by user-mode apps; Task Manager is the useful substitute.
+            case "task_manager" -> InputInjector.combo(0xA2, 0xA0, 0x1B);
+            case "win" -> InputInjector.tap(0x5B);
+            case "alt_tab" -> InputInjector.combo(0xA4, 0x09);
+            case "esc" -> InputInjector.tap(0x1B);
+            case "enter" -> InputInjector.tap(0x0D);
+            case "backspace" -> InputInjector.tap(0x08);
+            case "copy" -> InputInjector.combo(0xA2, 'C');
+            case "paste" -> InputInjector.combo(0xA2, 'V');
+            case "show_desktop" -> InputInjector.combo(0x5B, 'D');
+            default -> { }
+        }
+    }
+
+    private void pushClipboard() {
+        try {
+            Object v = Toolkit.getDefaultToolkit().getSystemClipboard().getData(DataFlavor.stringFlavor);
+            if (v instanceof String s && !s.equals(lastClipboard) && s.length() < 100_000) {
+                lastClipboard = s;
+                send(Map.of("t", "clip", "s", s));
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private void send(Map<String, Object> m) {
+        try {
+            if (input != null && input.getState() == RTCDataChannelState.OPEN) {
+                byte[] b = JSON.writeValueAsBytes(m);
+                input.send(new RTCDataChannelBuffer(ByteBuffer.wrap(b), false));
+            }
+        } catch (Exception e) {
+            Log.warn("data channel send failed: " + e.getMessage());
+        }
+    }
+
+    public synchronized void onSignal(JsonNode m) {
+        if (closed) return;
+        switch (m.path("kind").asText()) {
+            case "answer" -> pc.setRemoteDescription(new RTCSessionDescription(RTCSdpType.ANSWER, m.path("sdp").asText()),
+                    new SetSessionDescriptionObserver() {
+                        @Override public void onSuccess() {
+                            synchronized (RemoteSession.this) {
+                                remoteSet = true;
+                                pendingRemote.forEach(pc::addIceCandidate);
+                                pendingRemote.clear();
+                            }
+                        }
+                        @Override public void onFailure(String err) { Log.warn("setRemoteDescription: " + err); close(true); }
+                    });
+            case "ice" -> {
+                JsonNode c = m.path("candidate");
+                if (c.path("candidate").asText().isEmpty()) return;
+                RTCIceCandidate cand = new RTCIceCandidate(c.path("sdpMid").asText(null), c.path("sdpMLineIndex").asInt(0),
+                        c.path("candidate").asText());
+                if (remoteSet) pc.addIceCandidate(cand); else pendingRemote.add(cand);
+            }
+            case "end" -> close(false);
+            default -> { }
+        }
+    }
+
+    private void signal(String kind, Map<String, Object> extra) {
+        Map<String, Object> m = new HashMap<>(extra);
+        m.put("type", "signal");
+        m.put("sessionId", id);
+        m.put("kind", kind);
+        signalOut.accept(m);
+    }
+
+    /** @param notifyPeer send an "end" signal so the console closes too. */
+    public synchronized void close(boolean notifyPeer) {
+        if (closed) return;
+        closed = true;
+        if (notifyPeer) signal("end", Map.of());
+        clipboardPoller.shutdownNow();
+        SessionBanner.remove(id);
+        // Release native resources off the WebRTC callback thread.
+        Thread.ofPlatform().daemon().start(() -> {
+            try { if (input != null) { input.unregisterObserver(); input.close(); input.dispose(); } } catch (Exception ignored) { }
+            try { if (mouse != null) { mouse.unregisterObserver(); mouse.close(); mouse.dispose(); } } catch (Exception ignored) { }
+            try { if (pc != null) pc.close(); } catch (Exception ignored) { }
+            try { if (source != null) { source.stop(); source.dispose(); } } catch (Exception ignored) { }
+            try { if (track != null) track.dispose(); } catch (Exception ignored) { }
+        });
+        Log.info("Session " + id + " closed");
+        onClosed.run();
+    }
+}

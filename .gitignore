@@ -1,0 +1,17 @@
+# Build output & local tooling
+.tools/
+**/target/
+**/build/
+**/.gradle/
+**/.dart_tool/
+controller-app/.flutter-plugins*
+**/.venv/
+**/__pycache__/
+
+# Runtime data / secrets
+server/data/
+server/*.log
+agent-windows/dev-home/
+ai-service/*.log
+agent-android/local.properties
+*.env

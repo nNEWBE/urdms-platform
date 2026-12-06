@@ -1,0 +1,366 @@
+package com.urdms.server.ws;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.urdms.server.config.IceProperties;
+import com.urdms.server.domain.*;
+import com.urdms.server.security.UserPrincipal;
+import com.urdms.server.service.AuditService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.ConcurrentWebSocketSessionDecorator;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
+
+/**
+ * Central real-time hub. Tracks connected agents and consoles, relays WebRTC signaling
+ * between them, fans out live device state, and routes commands/results.
+ * Video itself never passes through here — it is peer-to-peer.
+ */
+@Service
+public class Hub {
+    private static final Logger log = LoggerFactory.getLogger(Hub.class);
+
+    record Console(WebSocketSession ws, UserPrincipal user) {}
+    record RemoteSession(String id, long deviceId, String consoleWsId, String viewer, boolean control) {}
+
+    private final ObjectMapper json;
+    private final DeviceRepository devices;
+    private final BlockedAppRepository blockedRepo;
+    private final SoftwareRequestRepository requests;
+    private final AuditService audit;
+    private final IceProperties ice;
+
+    private final Map<Long, WebSocketSession> agents = new ConcurrentHashMap<>();
+    private final Map<String, Console> consoles = new ConcurrentHashMap<>();
+    private final Map<Long, LiveState> live = new ConcurrentHashMap<>();
+    private final Map<String, RemoteSession> sessions = new ConcurrentHashMap<>();
+    private final List<Consumer<JsonNode>> commandResultListeners = new CopyOnWriteArrayList<>();
+    private volatile List<BlockedApp> blocklist = List.of();
+
+    public Hub(ObjectMapper json, DeviceRepository devices, BlockedAppRepository blockedRepo,
+               SoftwareRequestRepository requests, AuditService audit, IceProperties ice) {
+        this.json = json; this.devices = devices; this.blockedRepo = blockedRepo;
+        this.requests = requests; this.audit = audit; this.ice = ice;
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    static WebSocketSession wrap(WebSocketSession ws) {
+        // Thread-safe sends; drop messages (e.g. thumbnails) instead of killing slow clients.
+        return new ConcurrentWebSocketSessionDecorator(ws, 10_000, 4 * 1024 * 1024,
+                ConcurrentWebSocketSessionDecorator.OverflowStrategy.DROP);
+    }
+
+    private void send(WebSocketSession ws, Object msg) {
+        if (ws == null || !ws.isOpen()) return;
+        try {
+            ws.sendMessage(new TextMessage(msg instanceof String s ? s : json.writeValueAsString(msg)));
+        } catch (Exception e) {
+            log.debug("send failed: {}", e.getMessage());
+        }
+    }
+
+    private void broadcast(Object msg) {
+        try {
+            String s = json.writeValueAsString(msg);
+            consoles.values().forEach(c -> send(c.ws(), s));
+        } catch (Exception e) {
+            log.warn("broadcast failed", e);
+        }
+    }
+
+    public LiveState live(long deviceId) { return live.computeIfAbsent(deviceId, k -> new LiveState()); }
+
+    public boolean isOnline(long deviceId) {
+        WebSocketSession s = agents.get(deviceId);
+        return s != null && s.isOpen();
+    }
+
+    public List<Map<String, Object>> iceServers() { return ice.getIceServers(); }
+
+    /** Device + live state as a flat JSON object for consoles. */
+    public ObjectNode view(Device d) {
+        ObjectNode n = json.valueToTree(d);
+        LiveState l = live(d.id);
+        n.put("online", isOnline(d.id));
+        if (l.cpu != null) n.put("cpu", l.cpu);
+        if (l.ramUsed != null) n.put("ramUsed", l.ramUsed);
+        if (l.ramTotal != null) n.put("ramTotal", l.ramTotal);
+        if (l.uptime != null) n.put("uptime", l.uptime);
+        if (l.foregroundApp != null) n.put("foregroundApp", l.foregroundApp);
+        if (l.foregroundTitle != null) n.put("foregroundTitle", l.foregroundTitle);
+        if (l.alert != null) n.put("alert", l.alert);
+        n.put("activeSessions", l.activeSessions);
+        return n;
+    }
+
+    public void deviceChanged(Device d) {
+        ObjectNode m = json.createObjectNode();
+        m.put("type", "device_update");
+        m.set("device", view(d));
+        broadcast(m);
+    }
+
+    public void deviceRemoved(long id) {
+        WebSocketSession s = agents.remove(id);
+        if (s != null) try { s.close(CloseStatus.POLICY_VIOLATION.withReason("revoked")); } catch (Exception ignored) { }
+        live.remove(id);
+        broadcast(Map.of("type", "device_removed", "deviceId", id));
+    }
+
+    public void onCommandResult(Consumer<JsonNode> l) { commandResultListeners.add(l); }
+
+    @Scheduled(fixedDelay = 30_000, initialDelay = 0)
+    public void refreshBlocklist() { blocklist = blockedRepo.findAll(); }
+
+    // ------------------------------------------------------------------ agents
+
+    public void agentConnected(long deviceId, WebSocketSession raw, String remoteIp) {
+        WebSocketSession ws = wrap(raw);
+        WebSocketSession old = agents.put(deviceId, ws);
+        if (old != null && old.isOpen()) try { old.close(); } catch (Exception ignored) { }
+        live(deviceId).online = true;
+        devices.findById(deviceId).ifPresent(d -> {
+            d.ip = remoteIp;
+            d.lastSeen = Instant.now();
+            devices.save(d);
+            deviceChanged(d);
+            send(ws, Map.of("type", "welcome", "deviceId", d.id, "name", nz(d.name, d.hostname),
+                    "iceServers", iceServers()));
+            pushRequestsToAgent(d.id);
+        });
+        log.info("Agent {} connected from {}", deviceId, remoteIp);
+    }
+
+    public void agentDisconnected(long deviceId, WebSocketSession raw) {
+        WebSocketSession cur = agents.get(deviceId);
+        if (cur != null && cur.getId().equals(raw.getId())) agents.remove(deviceId);
+        else if (cur != null) return; // a newer connection replaced this one
+        LiveState l = live(deviceId);
+        l.online = false;
+        l.activeSessions = 0;
+        sessions.values().removeIf(s -> {
+            if (s.deviceId() != deviceId) return false;
+            Console c = consoles.get(s.consoleWsId());
+            if (c != null) send(c.ws(), Map.of("type", "signal", "sessionId", s.id(), "deviceId", deviceId, "kind", "end"));
+            return true;
+        });
+        devices.findById(deviceId).ifPresent(d -> { d.lastSeen = Instant.now(); devices.save(d); deviceChanged(d); });
+        log.info("Agent {} disconnected", deviceId);
+    }
+
+    public void agentMessage(long deviceId, JsonNode m) {
+        String type = m.path("type").asText();
+        switch (type) {
+            case "hello" -> devices.findById(deviceId).ifPresent(d -> {
+                d.hostname = text(m, "hostname", d.hostname);
+                d.os = text(m, "os", d.os);
+                d.platform = text(m, "platform", d.platform);
+                d.agentVersion = text(m, "agentVersion", d.agentVersion);
+                if (d.name == null || d.name.isBlank()) d.name = d.hostname;
+                devices.save(d);
+                deviceChanged(d);
+            });
+            case "heartbeat" -> handleHeartbeat(deviceId, m);
+            case "thumbnail" -> {
+                LiveState l = live(deviceId);
+                l.thumbnail = m.path("jpeg").asText(null);
+                l.thumbnailAt = Instant.now();
+                if (l.thumbnail != null) broadcast(Map.of("type", "thumbnail", "deviceId", deviceId, "jpeg", l.thumbnail));
+            }
+            case "command_result" -> {
+                ObjectNode r = m.deepCopy();
+                r.put("deviceId", deviceId);
+                commandResultListeners.forEach(l -> l.accept(r));
+                broadcast(r);
+            }
+            case "signal" -> {
+                RemoteSession s = sessions.get(m.path("sessionId").asText());
+                if (s == null || s.deviceId() != deviceId) return;
+                Console c = consoles.get(s.consoleWsId());
+                ObjectNode fwd = m.deepCopy();
+                fwd.put("deviceId", deviceId);
+                if (c != null) send(c.ws(), fwd);
+                if ("end".equals(m.path("kind").asText())) endSession(s, "agent");
+            }
+            case "software_request" -> handleSoftwareRequest(deviceId, m);
+            default -> log.debug("unknown agent message {}", type);
+        }
+    }
+
+    private void handleHeartbeat(long deviceId, JsonNode m) {
+        LiveState l = live(deviceId);
+        l.cpu = m.has("cpu") ? m.get("cpu").asDouble() : null;
+        l.ramUsed = m.has("ramUsed") ? m.get("ramUsed").asLong() : null;
+        l.ramTotal = m.has("ramTotal") ? m.get("ramTotal").asLong() : null;
+        l.uptime = m.has("uptime") ? m.get("uptime").asLong() : null;
+        l.foregroundApp = m.path("foregroundApp").asText(null);
+        l.foregroundTitle = m.path("foregroundTitle").asText(null);
+
+        String hay = (nz(l.foregroundApp, "") + " " + nz(l.foregroundTitle, "")).toLowerCase(Locale.ROOT).replace(" ", "");
+        final String alert = blocklist.stream()
+                .filter(b -> b.pattern != null && !b.pattern.isBlank()
+                        && hay.contains(b.pattern.toLowerCase(Locale.ROOT).replace(" ", "")))
+                .map(b -> "Blocked app in use: " + nz(b.label, b.pattern))
+                .findFirst().orElse(null);
+        String prev = l.alert;
+        l.alert = alert;
+        devices.findById(deviceId).ifPresent(d -> {
+            d.lastSeen = Instant.now();
+            devices.save(d);
+            if (alert != null && !alert.equals(prev)) {
+                audit.log("system", "BLOCKED_APP", deviceLabel(d), alert + " (" + l.foregroundApp + ")");
+                broadcast(Map.of("type", "alert", "deviceId", deviceId, "device", deviceLabel(d), "message", alert));
+            }
+            deviceChanged(d);
+        });
+    }
+
+    private void handleSoftwareRequest(long deviceId, JsonNode m) {
+        Device d = devices.findById(deviceId).orElse(null);
+        if (d == null) return;
+        String software = m.path("software").asText("").trim();
+        String studentId = m.path("studentId").asText("").trim();
+        String type = m.path("requestType").asText("OTHER").trim();
+        String reason = m.path("reason").asText("").trim();
+        if (software.isEmpty() || software.length() > 200 || studentId.isEmpty() || studentId.length() > 64
+                || reason.length() > 2000 || !Set.of("SOFTWARE_INSTALLATION", "IDE_INSTALLATION",
+                "COMPILER_INSTALLATION", "SOFTWARE_UPDATE", "OTHER").contains(type)) {
+            send(agents.get(deviceId), Map.of("type", "notice", "level", "error", "message", "Invalid request: check all fields."));
+            return;
+        }
+        SoftwareRequest r = new SoftwareRequest();
+        r.deviceId = deviceId;
+        r.deviceName = deviceLabel(d);
+        r.deviceIp = d.ip;
+        r.studentId = studentId;
+        r.software = software;
+        r.requestType = type;
+        r.reason = reason;
+        requests.save(r);
+        audit.log("student:" + studentId, "REQUEST_CREATED", deviceLabel(d), software + " (" + type + ")");
+        broadcast(Map.of("type", "request_new", "request", r));
+        send(agents.get(deviceId), Map.of("type", "notice", "level", "info", "message", "Request #" + r.id + " sent to the lab admin."));
+        pushRequestsToAgent(deviceId);
+    }
+
+    public void pushRequestsToAgent(long deviceId) {
+        send(agents.get(deviceId), Map.of("type", "requests", "items", requests.findByDeviceIdOrderByIdDesc(deviceId)));
+    }
+
+    public void requestUpdated(SoftwareRequest r) {
+        broadcast(Map.of("type", "request_update", "request", r));
+        if (r.deviceId != null) {
+            send(agents.get(r.deviceId), Map.of("type", "notice", "level", "info",
+                    "message", "Request #" + r.id + " (" + r.software + ") is now " + r.status
+                            + (r.reply != null && !r.reply.isBlank() ? ": " + r.reply : "")));
+            pushRequestsToAgent(r.deviceId);
+        }
+    }
+
+    /** @return false if the agent is offline. */
+    public boolean sendToAgent(long deviceId, Object msg) {
+        WebSocketSession ws = agents.get(deviceId);
+        if (ws == null || !ws.isOpen()) return false;
+        send(ws, msg);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ consoles
+
+    public void consoleConnected(WebSocketSession raw, UserPrincipal user) {
+        WebSocketSession ws = wrap(raw);
+        consoles.put(raw.getId(), new Console(ws, user));
+        List<ObjectNode> list = devices.findAll().stream().map(this::view).toList();
+        send(ws, Map.of("type", "devices", "devices", list, "user", user.username(), "role", user.role().name(),
+                "iceServers", iceServers()));
+        live.forEach((id, l) -> {
+            if (l.thumbnail != null) send(ws, Map.of("type", "thumbnail", "deviceId", id, "jpeg", l.thumbnail));
+        });
+    }
+
+    public void consoleDisconnected(WebSocketSession raw) {
+        consoles.remove(raw.getId());
+        sessions.values().stream().filter(s -> s.consoleWsId().equals(raw.getId())).toList()
+                .forEach(s -> {
+                    sendToAgent(s.deviceId(), Map.of("type", "signal", "sessionId", s.id(), "kind", "end"));
+                    endSession(s, "console closed");
+                });
+    }
+
+    public void consoleMessage(WebSocketSession raw, JsonNode m) {
+        Console c = consoles.get(raw.getId());
+        if (c == null) return;
+        String type = m.path("type").asText();
+        switch (type) {
+            case "open_session" -> openSession(c, raw.getId(), m.path("deviceId").asLong(), m.path("control").asBoolean(false));
+            case "signal" -> {
+                RemoteSession s = sessions.get(m.path("sessionId").asText());
+                if (s == null || !s.consoleWsId().equals(raw.getId())) return;
+                ObjectNode fwd = m.deepCopy();
+                fwd.remove("deviceId");
+                sendToAgent(s.deviceId(), fwd);
+                if ("end".equals(m.path("kind").asText())) endSession(s, "viewer");
+            }
+            case "ping" -> send(c.ws(), Map.of("type", "pong"));
+            default -> log.debug("unknown console message {}", type);
+        }
+    }
+
+    private void openSession(Console c, String wsId, long deviceId, boolean control) {
+        Device d = devices.findById(deviceId).orElse(null);
+        if (d == null || !isOnline(deviceId)) {
+            send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Device is offline"));
+            return;
+        }
+        if (control && !c.user().atLeast(Role.OPERATOR)) {
+            send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Your role can only view, not control"));
+            return;
+        }
+        String id = UUID.randomUUID().toString();
+        RemoteSession s = new RemoteSession(id, deviceId, wsId, c.user().username(), control);
+        sessions.put(id, s);
+        live(deviceId).activeSessions++;
+        send(c.ws(), Map.of("type", "session_created", "sessionId", id, "deviceId", deviceId, "control", control,
+                "iceServers", iceServers()));
+        sendToAgent(deviceId, Map.of("type", "session_start", "sessionId", id, "viewer", c.user().username(),
+                "control", control, "iceServers", iceServers()));
+        audit.log(c.user().username(), control ? "REMOTE_CONTROL_START" : "REMOTE_VIEW_START", deviceLabel(d), "session " + id);
+        deviceChanged(d);
+    }
+
+    private void endSession(RemoteSession s, String by) {
+        if (sessions.remove(s.id()) == null) return;
+        LiveState l = live(s.deviceId());
+        l.activeSessions = Math.max(0, l.activeSessions - 1);
+        devices.findById(s.deviceId()).ifPresent(d -> {
+            audit.log(s.viewer(), "REMOTE_SESSION_END", deviceLabel(d), "ended by " + by);
+            deviceChanged(d);
+        });
+    }
+
+    // ------------------------------------------------------------------ util
+
+    public static String deviceLabel(Device d) {
+        String n = nz(d.name, nz(d.hostname, "device-" + d.id));
+        return d.seatRow != null && d.seatCol != null ? n + " (R" + d.seatRow + "-S" + d.seatCol + ")" : n;
+    }
+
+    private static String nz(String a, String b) { return a == null || a.isBlank() ? b : a; }
+
+    private static String text(JsonNode m, String f, String def) {
+        String v = m.path(f).asText(null);
+        return v == null || v.isBlank() ? def : (v.length() > 255 ? v.substring(0, 255) : v);
+    }
+}

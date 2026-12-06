@@ -1,0 +1,44 @@
+server:
+  port: ${URDMS_PORT:8080}
+  error:
+    include-message: always
+
+spring:
+  application:
+    name: urdms-server
+  datasource:
+    url: ${URDMS_DB_URL:jdbc:h2:file:./data/urdms;AUTO_SERVER=TRUE}
+    username: ${URDMS_DB_USER:sa}
+    password: ${URDMS_DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+  jackson:
+    default-property-inclusion: non_null
+
+urdms:
+  # Secret used to sign JWTs. CHANGE IN PRODUCTION (min 32 chars).
+  jwt-secret: ${URDMS_JWT_SECRET:change-me-please-this-is-a-dev-secret-0123456789}
+  jwt-hours: 12
+  # Folder with the Flutter web build that the server serves at "/".
+  web-root: ${URDMS_WEB_ROOT:../controller-app/build/web}
+  # Advertise the server on the LAN via mDNS (_urdms._tcp).
+  mdns: ${URDMS_MDNS:true}
+  # ICE servers sent to agents/consoles. Empty = LAN-only (host candidates).
+  # Example for internet mode:
+  #   - urls: stun:your-server:3478
+  #   - urls: turn:your-server:3478
+  #     username: urdms
+  #     credential: secret
+  ice-servers: []
+
+---
+spring:
+  config:
+    activate:
+      on-profile: postgres
+  datasource:
+    url: ${URDMS_DB_URL:jdbc:postgresql://localhost:5432/urdms}
+    username: ${URDMS_DB_USER:urdms}
+    password: ${URDMS_DB_PASSWORD:urdms}

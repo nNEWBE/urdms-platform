@@ -1,0 +1,26 @@
+# Optional infrastructure. The server runs fine without this (H2 file DB, LAN-only WebRTC).
+#   docker compose up -d postgres          -> then start the server with:  SPRING_PROFILES_ACTIVE=postgres
+#   docker compose up -d coturn            -> internet mode: add the TURN server to urdms.ice-servers (application.yml)
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: urdms
+      POSTGRES_USER: urdms
+      POSTGRES_PASSWORD: urdms   # change for production
+    ports: ["5432:5432"]
+    volumes: [urdms-db:/var/lib/postgresql/data]
+    restart: unless-stopped
+
+  # STUN/TURN relay so remote sessions work across different networks / NATs.
+  coturn:
+    image: coturn/coturn:4.6
+    network_mode: host
+    command: >
+      -n --listening-port=3478 --fingerprint --lt-cred-mech
+      --user=urdms:change-this-turn-password --realm=urdms
+      --min-port=49160 --max-port=49200
+    restart: unless-stopped
+
+volumes:
+  urdms-db:

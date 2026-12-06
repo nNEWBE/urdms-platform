@@ -1,0 +1,107 @@
+# URDMS: Unified Remote Device Management System
+
+URDMS monitors, views, controls and manages lab PCs and Android devices from a web, mobile or desktop console.
+It includes a Gemini-powered **JARVIS** assistant. It works on a LAN with no internet and can also run over the internet.
+
+See **[plan.md](plan.md)** for the architecture, protocol, API and roadmap.
+
+```
+server/          Core Server     Java 21 · Spring Boot · WebSocket hub · JWT/RBAC · audit · H2/PostgreSQL
+agent-windows/   Windows agent   Java 21 · WebRTC screen streaming · SendInput · registry scan · winget
+agent-android/   Android agent   Kotlin · MediaProjection · WebRTC · AccessibilityService
+controller-app/  Console         Flutter: Web · Android · iOS · Windows · macOS · Linux
+ai-service/      JARVIS          Python · FastAPI · Gemini function calling · approval gate · voice
+```
+
+---
+
+## 1. Requirements
+
+| Component | Needs |
+|---|---|
+| Server, Windows agent | JDK 21+ (tested with 25), Maven 3.9 (a copy is in `.tools/`) |
+| Console (web) | Flutter 3.x. The server serves the built web app, so browsers need nothing. |
+| Console (Windows app) | Visual Studio with the *Desktop development with C++* workload, plus Windows **Developer Mode** (Flutter plugins need symlinks) |
+| Console (Android app) | Android SDK + Windows **Developer Mode** |
+| Android agent | Android SDK, Gradle (wrapper included) |
+| JARVIS | Python 3.11+, a `GEMINI_API_KEY` for Gemini (optional; it falls back to an offline rule-based mode) |
+
+> **Windows username with a space?** Java 25's NIO fails with *"Unable to establish loopback connection"* when the
+> temp path contains a space. All `run-*.cmd` scripts already pass `-Djdk.net.unixdomain.tmpdir=%ProgramData%\URDMS\tmp`.
+> For Gradle, run `set JAVA_TOOL_OPTIONS=-Djdk.net.unixdomain.tmpdir=C:/urdms-tmp` first.
+
+---
+
+## 2. Quick start (one PC, LAN)
+
+```powershell
+# 1) Build the web console once (the server serves it)
+cd controller-app; flutter build web --release; cd ..
+
+# 2) Start the server  ->  http://<this-PC-IP>:8080
+.\run-server.cmd
+```
+Sign in with **admin / admin123** and **change the password** under Settings. You can also set
+`URDMS_ADMIN_PASSWORD` before the first start.
+
+```powershell
+# 3) On every lab PC: build and start the agent
+cd agent-windows; ..\.tools\apache-maven-3.9.16\bin\mvn -q package; .\run-agent.cmd
+```
+In the console, click **Lab Monitor → Add device**, set the row and seat, and enter the 6-digit code on the PC.
+For a silent rollout:
+
+```powershell
+.\run-agent.cmd --pair http://192.168.1.10:8080 123456 --run
+.\install-autostart.cmd        # elevated prompt: start at every logon with admin rights (needed for winget)
+```
+
+```powershell
+# 4) JARVIS (optional)
+cd ai-service; $env:GEMINI_API_KEY="..."; $env:URDMS_SERVER="http://localhost:8080"; .\run-ai.cmd
+```
+
+### Android
+* **Agent (device to manage):** `cd agent-android; .\gradlew assembleDebug`, install `app/build/outputs/apk/debug/app-debug.apk`,
+  pair with a code, and enable *URDMS remote control* under Accessibility if you want touch control.
+  Android asks the device user to **Allow** screen capture for every session.
+* **Console app (controller):** `cd controller-app; flutter build apk`, or just open `http://SERVER:8080` in the phone browser.
+
+---
+
+## 3. Features
+
+| Area | What you get |
+|---|---|
+| Lab monitor | Seat map (row × seat), live thumbnails every 2 s, foreground app, CPU/RAM, online status, search, list view |
+| Blocked apps | Patterns such as `candycrush` or `steam`. The seat turns red, a pop-up alert appears, and an audit entry is written. |
+| Remote screen | WebRTC peer-to-peer, H.264/VP8, ~30 fps, adaptive bitrate; view-only or control |
+| Remote control | Mouse, wheel, full keyboard (physical keys), touch (tap, two-finger scroll, right-click mode), soft-keyboard text, special keys, two-way clipboard |
+| Commands | Lock, message, restart/shutdown (30 s warning, cancelable), logoff, list/kill processes, launch app |
+| Software | Registry scan of installed apps (HKLM 64/32 + HKCU), **silent install from an approved winget catalog**, uninstall (MSI/quiet-uninstall aware) |
+| Student requests | Tray icon on the PC → request form → admin approves/rejects/replies/**installs** → student is notified |
+| JARVIS | Text or push-to-talk voice (Gemini), spoken replies, tool calling with **human confirmation** for risky actions, offline fallback |
+| Security | BCrypt, JWT, roles (Admin / Operator-teacher / Viewer), hashed revocable device tokens, single-use pairing codes, rate limits, full audit log, command allow-list |
+| Transparency | A red "Screen viewed by …" banner on the PC and a tray icon. On Android, the system consent dialog and a notification. |
+
+---
+
+## 4. Internet mode
+1. Run the server on a VPS (or port-forward it) behind HTTPS (Caddy/nginx). Agents then use `https://…`, and `wss://` is chosen automatically.
+2. Run `docker compose up -d coturn` and add it to `server/src/main/resources/application.yml`:
+   ```yaml
+   urdms:
+     ice-servers:
+       - urls: stun:your-host:3478
+       - urls: turn:your-host:3478
+         username: urdms
+         credential: change-this-turn-password
+   ```
+3. Use PostgreSQL: `docker compose up -d postgres` and start the server with `SPRING_PROFILES_ACTIVE=postgres`.
+
+---
+
+## 5. Known limits
+* Ctrl+Alt+Del and UAC prompts can't be controlled, because the agent runs in the user session. A SYSTEM service plus a session helper is on the roadmap.
+* Android: silent install/uninstall and remote lock need **Device Owner** (Android Enterprise) provisioning. A normal install shows a prompt to the user.
+* iOS can be a **controller** only. Apple does not allow remote control of iPhones.
