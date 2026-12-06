@@ -180,3 +180,82 @@ See `README.md` for full commands. Short version:
 - Commands are an allow-list. There's no arbitrary shell. `install_app` only accepts winget IDs from the approved catalog.
 - WebRTC media and data are encrypted (DTLS-SRTP).
 - Production: put the server behind TLS (Caddy/nginx); agents then use `wss://`.
+
+---
+
+## 9. Version 2: commercial architecture (public users + institutions)
+
+Version 1 (above) is a working LAN-first system for university labs. Version 2 turns it into a
+product for **public users** (connect by ID, like AnyDesk or TeamViewer) and **institutions**
+(labs, companies, MSPs), with SSO, multi-tenancy, a global relay network and end-to-end encryption.
+
+```
+            ┌──────────────── CLOUD / ON-PREM CONTROL PLANE ─────────────────┐
+            │  Keycloak (SSO, MFA)   API (Spring Boot, Java 21)  AI (LangGraph)│
+            │  PostgreSQL · Redis · NATS · ClickHouse · S3/MinIO              │
+            │  Signaling/Presence gateway (Go)    Relay/TURN edge (Go, global)│
+            └───────────────┬──────────────────────────────┬─────────────────┘
+                            │ signaling (WSS, mTLS)        │ relay only if P2P fails
+     ┌──────────────────────┴──────┐   P2P WebRTC (E2E)   ┌┴──────────────────────────┐
+     │ CLIENT APPS (viewer)        │◄────────────────────►│ AGENTS (controlled)       │
+     │ Flutter UI + Rust core      │  H.264/H.265/AV1     │ Rust service (Win/mac/Lx) │
+     │ Win·mac·Linux·Android·iOS   │  + data channels     │ Kotlin (Android + Knox)   │
+     │ Web admin portal (React)    │                      │                           │
+     └─────────────────────────────┘                      └───────────────────────────┘
+```
+
+### 9.1 Stack
+
+| Component | Choice | Why |
+|---|---|---|
+| Desktop agent | **Rust**: Windows service (SYSTEM) + per-session helper | Small single binary, no runtime, controls login screen / UAC / Ctrl+Alt+Del, unattended access |
+| Screen capture | DXGI Desktop Duplication / Windows.Graphics.Capture · ScreenCaptureKit (macOS) · PipeWire (Linux) | Native, GPU-side capture |
+| Encoding | Hardware H.264 / H.265 / AV1 (NVENC, QSV, AMF, VideoToolbox, VAAPI), VP9 fallback | Low latency, low CPU |
+| Transport | libwebrtc via Rust bindings (e.g. LiveKit `webrtc` crate) | Browser-compatible P2P, DTLS-SRTP |
+| Agent install/update | Signed MSI/MSIX (WiX), **EV code signing**, signed delta auto-update | SmartScreen / antivirus trust |
+| Android agent | Kotlin: MediaProjection + Accessibility (public) · **Samsung Knox Remote Support SDK** · **Android Enterprise Device Owner + Android Management API** (institutions) | Real control on Samsung; silent install, lock, wipe, policy |
+| iOS | View-only (ReplayKit broadcast) + MDM via Apple Business Manager | Apple forbids remote control |
+| Viewer apps | **Flutter UI + Rust core** via `flutter_rust_bridge` | One UI for 5 platforms; Rust core shared with the agent (decode, GPU render, input, file transfer, crypto) |
+| Admin portal | **React + TypeScript (Next.js)** | Large data grids, SSO redirects, fast load; browser viewer uses native WebRTC |
+| Core API | **Spring Boot 3 / Java 21** (evolved from v1) | Existing code + virtual threads |
+| Signaling & presence | **Go** WebSocket gateway | 100k+ connections per node |
+| Relay / TURN | **Go relay + coturn**, multi-region (Singapore, Mumbai, EU, US) | Low latency when P2P fails |
+| Connect by ID | 9-digit device ID + one-time password | Public users need no account |
+| Database | **PostgreSQL** with row-level security (multi-tenant) | Orgs, devices, policies |
+| Cache / events | **Redis** (presence) + **NATS** (cross-node events) | Horizontal scaling |
+| Analytics | **ClickHouse** | Session logs, reports, billing metering |
+| Files / recordings | **S3 / MinIO** | File transfer, session recordings |
+| Identity | **Keycloak** (or Zitadel): OIDC + SAML SSO (Google Workspace, Entra ID), MFA, realm per org | Institutional sales requirement |
+| Device identity | Per-device Ed25519 keys, certificates from step-ca, mTLS | Strong, revocable device trust |
+| Encryption | WebRTC DTLS-SRTP + key fingerprint verification (E2E) | Relay cannot see screens |
+| AI (JARVIS) | Python + **LangGraph**, **Gemini Live API** (real-time voice), URDMS exposed as an **MCP server**, approval gate kept | Multi-step workflows, any AI client |
+| Deployment | SaaS: Kubernetes + Helm, Cloudflare front · On-prem: single box (Docker Compose / k3s), works fully offline | Differentiator for labs |
+| Observability | OpenTelemetry, Prometheus, Grafana, Loki | Ops |
+| Billing | Stripe (international) + SSLCommerz / bKash (Bangladesh); per-device / per-seat licences | Revenue |
+| Compliance | GDPR now; SOC 2 / ISO 27001 later | Enterprise sales |
+
+### 9.2 What carries over from v1
+
+| v1 | v2 |
+|---|---|
+| Spring Boot server | ✅ Keep and evolve (PostgreSQL, Keycloak, multi-tenancy) |
+| Protocol, roles, audit, pairing, catalog, requests | ✅ Keep the concepts |
+| Flutter console UI | ✅ Keep for viewer apps; add the Rust core |
+| AI service | ✅ Keep; add LangGraph, Gemini Live, MCP |
+| Kotlin Android agent | ✅ Keep; add Knox and Device Owner |
+| Java Windows agent | 🔁 Replace with Rust (biggest single upgrade) |
+| Flutter web admin | 🔁 Replace with React/Next.js portal |
+| Hand-rolled JWT, H2 | 🔁 Replace with Keycloak and PostgreSQL |
+
+### 9.3 Build order
+
+| # | Milestone | Outcome |
+|---|---|---|
+| v2.1 | Rust Windows agent: service + session helper, hardware encoding, login-screen control | Biggest gain in speed and feel |
+| v2.2 | Connect-by-ID, global relay, end-to-end encryption | Usable by the public over the internet |
+| v2.3 | Keycloak SSO, multi-tenancy, PostgreSQL RLS | Sellable to institutions |
+| v2.4 | Flutter + Rust viewers, React admin portal | Polished clients |
+| v2.5 | Android Knox / Device Owner, macOS agent, Gemini Live JARVIS, billing | Feature-complete product |
+| v2.6 | Code signing, auto-update, monitoring, compliance | Production-ready |
+
+Estimate: 4–6 engineers, 9–12 months for a solid v2.0.
