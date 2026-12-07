@@ -2,16 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
-import 'package:record/record.dart';
 
 import '../core/api.dart';
-import '../core/read_bytes.dart';
+import '../core/live_voice.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -57,10 +54,11 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
   final _turns = <_Turn>[];
   final _ctl = TextEditingController();
   final _scroll = ScrollController();
-  final _rec = AudioRecorder();
   final _tts = FlutterTts();
   late final AnimationController _anim = AnimationController(vsync: this, duration: const Duration(seconds: 4))..repeat();
-  StreamSubscription<Amplitude>? _ampSub;
+  late final LiveVoice _live;
+  String _liveUser = '', _liveReply = '';
+  final _liveActions = <Map<String, dynamic>>[];
 
   _Mode _mode = _Mode.idle;
   bool _speak = true;
@@ -81,6 +79,68 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
     _tts.setCompletionHandler(() => _setMode(_Mode.idle, only: _Mode.speaking));
     _tts.setCancelHandler(() => _setMode(_Mode.idle, only: _Mode.speaking));
     _tts.setErrorHandler((_) => _setMode(_Mode.idle, only: _Mode.speaking));
+    _live = LiveVoice(
+      onState: (s) {
+        if (!mounted) return;
+        setState(() {
+          _mode = switch (s) {
+            LiveState.listening => _Mode.listening,
+            LiveState.thinking || LiveState.connecting => _Mode.thinking,
+            LiveState.speaking => _Mode.speaking,
+            LiveState.off => _Mode.idle,
+          };
+          if (s == LiveState.connecting) _toolHint = 'Connecting voice...';
+          if (s != LiveState.listening) _level = 0;
+        });
+      },
+      onUserText: (t, fin) {
+        if (!mounted) return;
+        setState(() {
+          if (fin) {
+            if (t.isNotEmpty) _turns.add(_Turn('user', t));
+            _liveUser = '';
+          } else {
+            _liveUser = t;
+          }
+        });
+        _toBottom();
+      },
+      onReply: (t, fin) {
+        if (!mounted) return;
+        setState(() {
+          if (fin) {
+            _turns.add(_Turn('jarvis', t, actions: List.of(_liveActions)));
+            _liveActions.clear();
+            _liveReply = '';
+          } else {
+            _liveReply = t;
+          }
+        });
+        _toBottom();
+      },
+      onTool: (tool, status) {
+        if (!mounted) return;
+        setState(() {
+          _toolHint = '${_toolLabel(tool)}...';
+          _liveActions.add({'tool': tool, 'status': status});
+        });
+      },
+      onPending: (p) {
+        if (!mounted) return;
+        setState(() => _turns.add(_Turn('jarvis', 'This needs your confirmation.', pending: p)));
+        _toBottom();
+      },
+      onError: (m) {
+        if (!mounted) return;
+        setState(() {
+          if (!(_turns.isNotEmpty && _turns.last.text == m)) _turns.add(_Turn('system', m));
+        });
+        _toBottom();
+      },
+      onLevel: (v) {
+        if (mounted) setState(() => _level = _level * 0.5 + v * 0.5);
+      },
+    );
     _checkHealth();
   }
 
@@ -162,7 +222,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
       _mode = _Mode.idle;
     });
     _toBottom();
-    if (_speak && text.isNotEmpty) {
+    if (_speak && text.isNotEmpty && !_live.active) {
       _tts.speak(text.length > 400 ? text.substring(0, 400) : text);
     }
   }
@@ -202,13 +262,13 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
   }
 
   Future<void> _micPressed() async {
-    if (_mode == _Mode.listening) return _stopAndSend();
-    if (_busy) return;
-    if (_offline) {
-      toast(context, 'JARVIS service is offline', error: true);
+    if (_live.active) {
+      await _live.stop();
       return;
     }
-    if (_gemini != true) await _checkHealth(); // the service may have been restarted with a key
+    if (_busy) return;
+    await _tts.stop();
+    if (_gemini != true || _offline) await _checkHealth(); // the service may have been restarted with a key
     if (!mounted) return;
     if (_offline) return;
     if (_gemini == false) {
@@ -217,43 +277,14 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
       _toBottom();
       return;
     }
-    if (!await _rec.hasPermission()) {
-      if (mounted) toast(context, 'Microphone permission denied', error: true);
-      return;
-    }
-    if (!await _rec.isEncoderSupported(AudioEncoder.wav)) {
-      if (mounted) toast(context, 'WAV recording not supported on this platform', error: true);
-      return;
-    }
-    await _tts.stop();
-    final path = kIsWeb ? '' : '${(await getTemporaryDirectory()).path}/jarvis_${DateTime.now().millisecondsSinceEpoch}.wav';
-    await _rec.start(const RecordConfig(encoder: AudioEncoder.wav, sampleRate: 16000, numChannels: 1), path: path);
-    _ampSub?.cancel();
-    _ampSub = _rec.onAmplitudeChanged(const Duration(milliseconds: 80)).listen((a) {
-      // dBFS: about -45 (quiet) .. 0 (loud)
-      final v = ((a.current + 45) / 45).clamp(0.0, 1.0);
-      if (mounted) setState(() => _level = _level * 0.5 + v * 0.5);
-    }, onError: (_) {});
-    setState(() => _mode = _Mode.listening);
+    await _live.start();
   }
 
-  Future<void> _stopAndSend() async {
-    _ampSub?.cancel();
-    final path = await _rec.stop();
-    setState(() {
-      _level = 0;
-      _mode = path == null ? _Mode.idle : _Mode.thinking;
-      _toolHint = 'Listening to what you said...';
-    });
-    if (path == null) return;
-    try {
-      final bytes = await readRecording(path);
-      final r = await _post('/voice', {'audio': base64Encode(bytes), 'mimeType': 'audio/wav', 'history': _history});
-      final said = (r['transcript'] ?? '').toString();
-      if (said.isNotEmpty) setState(() => _turns.add(_Turn('user', said)));
-      _addReply(r);
-    } catch (e) {
-      _fail(e);
+  void _orbTapped() {
+    if (_mode == _Mode.speaking) {
+      _live.interrupt();
+    } else {
+      _micPressed();
     }
   }
 
@@ -281,9 +312,8 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
 
   @override
   void dispose() {
-    _ampSub?.cancel();
+    _live.dispose();
     _anim.dispose();
-    _rec.dispose();
     _tts.stop();
     _ctl.dispose();
     _scroll.dispose();
@@ -295,7 +325,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
   String get _statusText {
     switch (_mode) {
       case _Mode.listening:
-        return 'Listening... tap to send';
+        return 'Listening... just talk';
       case _Mode.thinking:
         return _toolHint.isEmpty ? 'Thinking...' : _toolHint;
       case _Mode.speaking:
@@ -341,7 +371,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
           height: 230,
           child: Center(
             child: GestureDetector(
-              onTap: _micPressed,
+              onTap: _orbTapped,
               child: AnimatedBuilder(
                 animation: _anim,
                 builder: (_, _) => CustomPaint(
@@ -440,9 +470,16 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
     return ListView.builder(
       controller: _scroll,
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-      itemCount: _turns.length,
+      itemCount: _turns.length + ((_liveUser.isNotEmpty ? 1 : 0) + (_liveReply.isNotEmpty ? 1 : 0)),
       itemBuilder: (_, i) {
-        final m = _turns[i];
+        _Turn m;
+        if (i < _turns.length) {
+          m = _turns[i];
+        } else if (_liveUser.isNotEmpty && i == _turns.length) {
+          m = _Turn('user', _liveUser);
+        } else {
+          m = _Turn('jarvis', _liveReply);
+        }
         final mine = m.role == 'user';
         final sys = m.role == 'system';
         return Align(
@@ -515,7 +552,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
   }
 
   Widget _inputBar(BuildContext context) {
-    final listening = _mode == _Mode.listening;
+    final listening = _live.active;
     return SafeArea(
       top: false,
       child: Padding(
@@ -525,7 +562,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
             child: TextField(
               controller: _ctl,
               enabled: !listening,
-              decoration: InputDecoration(hintText: listening ? 'Listening...' : 'Or type a command...'),
+              decoration: InputDecoration(hintText: listening ? 'Voice is on - tap the mic to end' : 'Or type a command...'),
               onSubmitted: (_) => _sendText(),
             ),
           ),
@@ -535,9 +572,9 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
           IconButton.filled(
             iconSize: 28,
             style: IconButton.styleFrom(backgroundColor: listening ? context.pal.danger : null, minimumSize: const Size(52, 52)),
-            tooltip: listening ? 'Stop and send' : 'Talk to JARVIS',
+            tooltip: listening ? 'End voice' : 'Talk to JARVIS',
             icon: Icon(listening ? Icons.stop : Icons.mic),
-            onPressed: _busy ? null : _micPressed,
+            onPressed: _micPressed,
           ),
         ]),
       ),
