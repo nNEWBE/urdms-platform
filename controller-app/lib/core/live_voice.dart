@@ -46,7 +46,12 @@ class LiveVoice {
   static const _outRate = 24000;
 
   final _rec = AudioRecorder();
-  final _player = AudioPlayer();
+  // Two players alternate: while one speaks, the next segment is already loaded on the other,
+  // so there is no load gap between segments.
+  final _players = [AudioPlayer(), AudioPlayer()];
+  int _cur = 0;
+  bool _nextReady = false;
+  final _subs = <StreamSubscription>[];
   WebSocketChannel? _ws;
   StreamSubscription? _wsSub, _micSub;
   LiveState state = LiveState.off;
@@ -60,7 +65,6 @@ class LiveVoice {
   final _chunk = BytesBuilder();
   bool _playing = false;
   bool _turnDone = true;
-  StreamSubscription? _playSub;
 
   bool get active => !_closed;
 
@@ -112,7 +116,7 @@ class LiveVoice {
     _micSub = stream.listen((chunk) {
       // RMS level for the orb (works even while muted so the orb stays alive)
       if (chunk.length >= 2) {
-        final bd = ByteData.sublistView(Uint8List.fromList(chunk));
+        final bd = ByteData.sublistView(chunk);
         double sum = 0;
         final n = chunk.length ~/ 2;
         for (var i = 0; i < n; i++) {
@@ -240,7 +244,7 @@ class LiveVoice {
   void _enqueue(List<int> pcm) {
     _chunk.add(pcm);
     // first segment goes out early for low latency; later ones are bigger to avoid gaps
-    final target = _playing || _segments.isNotEmpty ? _outRate * 2 : (_outRate * 2 * 0.3).round();
+    final target = _playing || _segments.isNotEmpty ? (_outRate * 2 * 1.2).round() : (_outRate * 2 * 0.35).round();
     if (_chunk.length >= target) _drain();
   }
 
@@ -257,17 +261,45 @@ class LiveVoice {
     if (_closed) return;
     if (_segments.isEmpty) {
       _playing = false;
+      _nextReady = false;
       if (_turnDone && _chunk.length == 0) _set(LiveState.listening);
       return;
     }
-    _playing = true;
-    final seg = _segments.removeAt(0);
-    _playSub ??= _player.onPlayerComplete.listen((_) => _playNext());
-    try {
-      await _player.play(BytesSource(seg, mimeType: 'audio/wav'));
-    } catch (_) {
-      _playNext();
+    if (_subs.isEmpty) {
+      for (final p in _players) {
+        p.setReleaseMode(ReleaseMode.stop);
+        _subs.add(p.onPlayerComplete.listen((_) => _segmentDone(p)));
+      }
     }
+    _playing = true;
+    final p = _players[_cur];
+    try {
+      if (_nextReady) {
+        _nextReady = false;
+        await p.resume(); // already loaded
+      } else {
+        await p.play(BytesSource(_segments.removeAt(0), mimeType: 'audio/wav'));
+      }
+    } catch (_) {
+      return _segmentDone(p);
+    }
+    _preloadNext();
+  }
+
+  Future<void> _preloadNext() async {
+    if (_segments.isEmpty || _nextReady || _closed) return;
+    final other = _players[1 - _cur];
+    try {
+      await other.setSource(BytesSource(_segments.removeAt(0), mimeType: 'audio/wav'));
+      _nextReady = true;
+    } catch (_) {}
+  }
+
+  void _segmentDone(AudioPlayer p) {
+    if (_closed || !identical(p, _players[_cur])) return;
+    _cur = 1 - _cur;
+    if (!_nextReady && _segments.isEmpty && _chunk.length > 0) _drain(); // flush the tail
+    _playNext();
   }
 
   void _flushOutput() {
@@ -275,7 +307,10 @@ class LiveVoice {
     _chunk.clear();
     _playing = false;
     _turnDone = true;
-    _player.stop();
+    _nextReady = false;
+    for (final p in _players) {
+      p.stop();
+    }
   }
 
   /// Cut JARVIS off and listen again.
@@ -329,8 +364,12 @@ class LiveVoice {
 
   Future<void> dispose() async {
     await stop();
-    _playSub?.cancel();
-    _player.dispose();
+    for (final x in _subs) {
+      x.cancel();
+    }
+    for (final p in _players) {
+      p.dispose();
+    }
     _rec.dispose();
   }
 }

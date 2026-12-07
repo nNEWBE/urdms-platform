@@ -304,7 +304,7 @@ def live_session(req: LiveReq, authorization: str | None = Header(default=None))
         "inputAudioTranscription": {"languageCodes": ["en-US", "bn-BD"]},
         "outputAudioTranscription": {},
         "realtimeInputConfig": {
-            "automaticActivityDetection": {"startOfSpeechSensitivity": "START_SENSITIVITY_LOW", "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH", "prefixPaddingMs": 200, "silenceDurationMs": 500},
+            "automaticActivityDetection": {"startOfSpeechSensitivity": "START_SENSITIVITY_LOW", "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH", "prefixPaddingMs": 200, "silenceDurationMs": 320},
             "activityHandling": "START_OF_ACTIVITY_INTERRUPTS",
         },
         "contextWindowCompression": {"slidingWindow": {}, "triggerTokens": "16000"},

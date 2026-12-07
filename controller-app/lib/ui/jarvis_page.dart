@@ -79,7 +79,9 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
   bool _checking = true;
   bool? _gemini; // null = unknown
   String _toolHint = ''; // live "Checking devices..." chip while thinking
-  double _level = 0; // 0..1 smoothed mic level
+  final _levelN = ValueNotifier<double>(0); // 0..1 smoothed mic level (repaints the orb only)
+  double get _level => _levelN.value;
+  set _level(double v) => _levelN.value = v;
   final Set<String> _done = {};
 
   bool get _busy => _mode == _Mode.thinking;
@@ -150,7 +152,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
         _toBottom();
       },
       onLevel: (v) {
-        if (mounted) setState(() => _level = _level * 0.5 + v * 0.5);
+        if (mounted) _level = _level * 0.5 + v * 0.5;
       },
     );
     SharedPreferences.getInstance().then((p) {
@@ -341,6 +343,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
   void dispose() {
     _live.dispose();
     _anim.dispose();
+    _levelN.dispose();
     _tts.stop();
     _ctl.dispose();
     _scroll.dispose();
@@ -413,7 +416,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
             child: GestureDetector(
               onTap: _orbTapped,
               child: AnimatedBuilder(
-                animation: _anim,
+                animation: Listenable.merge([_anim, _levelN]),
                 builder: (_, _) => CustomPaint(
                   size: const Size(210, 210),
                   painter: _OrbPainter(
