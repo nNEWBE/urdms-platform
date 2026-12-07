@@ -6,6 +6,7 @@ import '../core/api.dart';
 import '../core/live.dart';
 import '../main.dart' show themeMode, setTheme;
 import 'admin_pages.dart';
+import 'bottom_bar.dart';
 import 'dashboard_page.dart';
 import 'device_page.dart';
 import 'jarvis_page.dart';
@@ -117,30 +118,36 @@ class _ShellState extends State<Shell> {
         actions: const [Padding(padding: EdgeInsets.only(right: 16), child: _ConnectionPill())],
       ),
       body: page,
-      bottomNavigationBar: NavigationBar(
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        selectedIndex: bottomIndex,
-        onDestinationSelected: (i) {
-          if (i < 3) {
-            _go(i);
-          } else {
-            _showMore(dests);
+      // Not extendBody: the body ends above the bar, so no page content is ever hidden.
+      bottomNavigationBar: ValueListenableBuilder<ShellAction?>(
+        valueListenable: shellAction,
+        builder: (context, pageAction, _) {
+          // Centre action: the page's own (Catalog/Users add) > admin "Add device" > none.
+          BarAction? action;
+          if (pageAction != null) {
+            action = BarAction(pageAction.icon, pageAction.label, pageAction.onTap);
+          } else if (Api.I.isAdmin) {
+            action = BarAction(Icons.add_rounded, 'Add device', () => showPairingDialog(context, null));
           }
+          // Visual order: Lab Monitor, Requests | JARVIS, More.
+          const order = [0, 1, 2, 3];
+          return NotchedNavBar(
+            selected: bottomIndex,
+            action: action,
+            onSelect: (i) {
+              if (order[i] < 3) {
+                _go(order[i]);
+              } else {
+                _showMore(dests);
+              }
+            },
+            items: [
+              for (var i = 0; i < 3; i++)
+                BarItem(dests[i].label, dests[i].icon, dests[i].iconOn, wrap: i == 0 ? (w) => _AlertBadge(show: true, child: w) : null),
+              BarItem(_index >= 3 ? dests[_index].label : 'More', Icons.more_horiz_rounded, _index >= 3 ? dests[_index].iconOn : Icons.more_horiz_rounded),
+            ],
+          );
         },
-        destinations: [
-          for (var i = 0; i < 3; i++)
-            NavigationDestination(
-              icon: _AlertBadge(show: i == 0, child: Icon(dests[i].icon)),
-              selectedIcon: _AlertBadge(show: i == 0, child: Icon(dests[i].iconOn)),
-              label: dests[i].label,
-            ),
-          NavigationDestination(
-            icon: const Icon(Icons.more_horiz_rounded),
-            selectedIcon: Icon(dests[_index >= 3 ? _index : 3].iconOn),
-            tooltip: _index >= 3 ? dests[_index].label : 'More',
-            label: 'More',
-          ),
-        ],
       ),
     );
   }
