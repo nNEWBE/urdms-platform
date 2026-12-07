@@ -1,0 +1,73 @@
+# Always-on URDMS stack: Caddy (HTTPS) + server + PostgreSQL + coturn (internet WebRTC).
+# Run from this folder:   cp .env.example .env  (edit it)   then   docker compose -f docker-compose.prod.yml up -d --build
+# Flutter web console: build it on your PC (flutter build web --release) and copy controller-app/build/web to ./web
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [server]
+
+  server:
+    build:
+      context: ../server
+      dockerfile: ../deploy/server.Dockerfile
+    restart: unless-stopped
+    expose: ["8080"]            # reachable only through Caddy
+    environment:
+      SPRING_PROFILES_ACTIVE: postgres
+      URDMS_DB_URL: jdbc:postgresql://postgres:5432/urdms
+      URDMS_DB_USER: urdms
+      URDMS_DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      URDMS_JWT_SECRET: ${URDMS_JWT_SECRET:?set URDMS_JWT_SECRET in .env}
+      URDMS_ADMIN_PASSWORD: ${URDMS_ADMIN_PASSWORD:?set URDMS_ADMIN_PASSWORD in .env}
+      URDMS_WEB_ROOT: /app/web
+      URDMS_MDNS: "false"       # mDNS is LAN-only and pointless in a container
+      TURN_HOST: ${DOMAIN}
+      TURN_USER: ${TURN_USER:?set TURN_USER in .env}
+      TURN_PASSWORD: ${TURN_PASSWORD:?set TURN_PASSWORD in .env}
+    volumes:
+      - ./application.yml:/app/config/application.yml:ro
+      - ./web:/app/web:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: urdms
+      POSTGRES_USER: urdms
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [urdms-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U urdms -d urdms"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # STUN/TURN relay for sessions between different networks. Host networking: it needs the real UDP port range.
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    command: >
+      -n --listening-port=3478 --fingerprint --lt-cred-mech
+      --user=${TURN_USER}:${TURN_PASSWORD} --realm=${DOMAIN}
+      --external-ip=${PUBLIC_IP:?set PUBLIC_IP in .env}
+      --min-port=49160 --max-port=49200
+      --no-cli --no-multicast-peers
+      --denied-peer-ip=10.0.0.0-10.255.255.255
+      --denied-peer-ip=172.16.0.0-172.31.255.255
+      --denied-peer-ip=192.168.0.0-192.168.255.255
+
+volumes:
+  urdms-db:
+  caddy-data:
+  caddy-config:

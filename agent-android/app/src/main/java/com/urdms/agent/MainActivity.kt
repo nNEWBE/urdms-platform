@@ -42,7 +42,7 @@ class MainActivity : Activity() {
         val pad = (16 * resources.displayMetrics.density).toInt()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
         status = TextView(this).apply { textSize = 16f }
-        val server = EditText(this).apply { hint = "Server, e.g. http://192.168.1.10:8080"; inputType = InputType.TYPE_TEXT_VARIATION_URI; setText(Prefs.server(context) ?: "http://") }
+        val server = EditText(this).apply { hint = "Server, e.g. http://100.x.y.z:8080 (Tailscale) or https://name.duckdns.org"; inputType = InputType.TYPE_TEXT_VARIATION_URI; setText(Prefs.server(context) ?: "http://") }
         val code = EditText(this).apply { hint = "6-digit pairing code"; inputType = InputType.TYPE_CLASS_NUMBER }
         val pair = Button(this).apply { text = "Pair this device" }
         val start = Button(this).apply { text = "Start agent" }

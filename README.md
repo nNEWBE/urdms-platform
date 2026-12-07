@@ -86,6 +86,14 @@ cd ai-service; $env:GEMINI_API_KEY="..."; $env:URDMS_SERVER="http://localhost:80
 
 ---
 
+## 4a. Run it for free (no credit card)
+* **Today, from your own PC:** install **Tailscale** (free) on the server PC, lab PCs and phones, then use `http://100.x.y.z:8080` everywhere.
+* **Always on:** an **Azure for Students** VM (no card) running `deploy/docker-compose.prod.yml` (Caddy HTTPS + PostgreSQL + coturn) with a free **DuckDNS** name.
+
+Step-by-step guide: **[docs/free-hosting.md](docs/free-hosting.md)**.
+
+---
+
 ## 4. Internet mode
 1. Run the server on a VPS (or port-forward it) behind HTTPS (Caddy/nginx). Agents then use `https://…`, and `wss://` is chosen automatically.
 2. Run `docker compose up -d coturn` and add it to `server/src/main/resources/application.yml`:

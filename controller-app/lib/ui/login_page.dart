@@ -60,7 +60,7 @@ class _LoginPageState extends State<LoginPage> {
                         TextFormField(
                           controller: _server,
                           decoration: const InputDecoration(labelText: 'Server address', prefixIcon: Icon(Icons.dns_outlined),
-                              hintText: 'http://192.168.1.10:8080'),
+                              hintText: 'http://100.x.y.z:8080 or https://name.duckdns.org'),
                           keyboardType: TextInputType.url,
                           validator: (v) => v == null || v.trim().isEmpty ? 'Required' : null,
                         ),

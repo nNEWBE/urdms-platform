@@ -1,0 +1,5 @@
+# Automatic HTTPS (Let's Encrypt) for the DuckDNS name in .env. WebSockets (/ws/*) are proxied transparently.
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy server:8080
+}

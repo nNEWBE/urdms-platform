@@ -27,13 +27,14 @@ class Api extends ChangeNotifier {
   bool get isAdmin => role == 'ADMIN';
   bool get isOperator => role == 'ADMIN' || role == 'OPERATOR';
 
-  /// When the web build is served by the server itself, the server is the page origin.
+  /// Web build served by the server itself: the page origin. Android/Windows: empty until the user
+  /// enters an address once; after that the last-used address is restored from saved preferences.
   static String defaultServer() {
     if (kIsWeb) {
       final o = Uri.base;
       if (o.scheme.startsWith('http') && o.port != 0) return o.origin;
     }
-    return 'http://192.168.1.10:8080';
+    return '';
   }
 
   static String defaultAi(String server) {
@@ -75,6 +76,8 @@ class Api extends ChangeNotifier {
 
   Future<void> login(String server, String user, String pass) async {
     baseUrl = _clean(server);
+    // Remember the address even if the login fails (typo in the password), so it need not be retyped.
+    await (await SharedPreferences.getInstance()).setString('baseUrl', baseUrl);
     final r = await post('/api/auth/login', {'username': user, 'password': pass});
     token = r['token'];
     username = r['username'];
