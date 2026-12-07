@@ -48,15 +48,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      Text('Settings', style: Theme.of(context).textTheme.headlineSmall),
-      const SizedBox(height: 12),
+    return ListView(padding: pagePadding(context), children: [
+      const PageHeader('Settings', subtitle: 'Appearance, connection and account.'),
       Card(
         child: Column(children: [
           ValueListenableBuilder<ThemeMode>(
             valueListenable: themeMode,
-            builder: (_, m, __) => SwitchListTile(
-              secondary: const Icon(Icons.dark_mode),
+            builder: (_, m, _) => SwitchListTile(
+              secondary: const Icon(Icons.dark_mode_outlined),
               title: const Text('Dark mode'),
               value: m == ThemeMode.dark,
               onChanged: (v) => setTheme(v ? ThemeMode.dark : ThemeMode.light),
@@ -75,7 +74,6 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ]),
       ),
-      const SizedBox(height: 12),
       Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -98,19 +96,18 @@ class _SettingsPageState extends State<SettingsPage> {
           ]),
         ),
       ),
-      const SizedBox(height: 12),
       Card(
         child: ListTile(
-          leading: const Icon(Icons.info_outline),
+          leading: const Icon(Icons.info_outline_rounded),
           title: const Text('URDMS Console 1.0.0'),
           subtitle: const Text('Unified Remote Device Management System — LAN-first remote monitoring, control and '
               'software management for Windows and Android devices. Remote sessions are always visible on the managed device.'),
           isThreeLine: true,
         ),
       ),
-      const SizedBox(height: 12),
+      const SizedBox(height: 8),
       Center(
-        child: OutlinedButton.icon(onPressed: () => Api.I.logout(), icon: const Icon(Icons.logout), label: const Text('Sign out')),
+        child: OutlinedButton.icon(onPressed: () => Api.I.logout(), icon: const Icon(Icons.logout_rounded), label: const Text('Sign out')),
       ),
     ]);
   }

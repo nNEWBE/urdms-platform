@@ -9,6 +9,7 @@ import 'package:record/record.dart';
 
 import '../core/api.dart';
 import '../core/read_bytes.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 class _Msg {
@@ -205,12 +206,12 @@ class _JarvisPageState extends State<JarvisPage> {
                           margin: const EdgeInsets.only(top: 8),
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            border: Border.all(color: Colors.orange),
+                            border: Border.all(color: context.pal.warning),
                             borderRadius: BorderRadius.circular(10),
                           ),
                           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                             Row(children: [
-                              const Icon(Icons.shield_outlined, color: Colors.orange, size: 18),
+                              Icon(Icons.shield_outlined, color: context.pal.warning, size: 18),
                               const SizedBox(width: 6),
                               Expanded(child: Text('Needs your confirmation: ${p['description']}')),
                             ]),
@@ -240,7 +241,7 @@ class _JarvisPageState extends State<JarvisPage> {
           padding: const EdgeInsets.all(12),
           child: Row(children: [
             IconButton.filled(
-              style: IconButton.styleFrom(backgroundColor: _recording ? Colors.red : null),
+              style: IconButton.styleFrom(backgroundColor: _recording ? context.pal.danger : null),
               tooltip: _recording ? 'Stop and send' : 'Talk to JARVIS',
               icon: Icon(_recording ? Icons.stop : Icons.mic),
               onPressed: _busy && !_recording ? null : _toggleRecord,
