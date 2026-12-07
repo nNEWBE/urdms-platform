@@ -208,7 +208,11 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
       toast(context, 'JARVIS service is offline', error: true);
       return;
     }
+    if (_gemini != true) await _checkHealth(); // the service may have been restarted with a key
+    if (!mounted) return;
+    if (_offline) return;
     if (_gemini == false) {
+      if (_turns.isNotEmpty && _turns.last.role == 'system' && _turns.last.text.startsWith('Voice needs')) return;
       setState(() => _turns.add(_Turn('system', 'Voice needs a Gemini key on the AI service (GEMINI_API_KEY) and internet. Type your command below instead - offline mode understands basic commands.')));
       _toBottom();
       return;
