@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api.dart';
 import '../core/live_voice.dart';
@@ -27,6 +28,17 @@ class _Offline implements Exception {
   final String detail;
   _Offline(this.detail);
 }
+
+const _voices = <(String id, String label, bool female)>[
+  ('Aoede', 'Aria - female, breezy', true),
+  ('Kore', 'Kora - female, firm', true),
+  ('Zephyr', 'Zoe - female, bright', true),
+  ('Leda', 'Lea - female, youthful', true),
+  ('Charon', 'Chris - male, calm', false),
+  ('Puck', 'Pax - male, upbeat', false),
+  ('Fenrir', 'Finn - male, energetic', false),
+  ('Orus', 'Owen - male, firm', false),
+];
 
 const _startCmd = r'ai-service\run-ai.cmd';
 
@@ -141,7 +153,22 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
         if (mounted) setState(() => _level = _level * 0.5 + v * 0.5);
       },
     );
+    SharedPreferences.getInstance().then((p) {
+      final v = p.getString('jarvisVoice');
+      if (v != null && _voices.any((e) => e.$1 == v)) _live.voice = v;
+      if (mounted) setState(() {});
+    });
     _checkHealth();
+  }
+
+  Future<void> _pickVoice(String id) async {
+    final wasOn = _live.active;
+    setState(() => _live.voice = id);
+    (await SharedPreferences.getInstance()).setString('jarvisVoice', id);
+    if (wasOn) {
+      await _live.stop(); // the voice is fixed per session: reconnect with the new one
+      await _live.start();
+    }
   }
 
   void _setMode(_Mode m, {_Mode? only}) {
@@ -356,6 +383,19 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
             ),
           ),
           const Spacer(),
+          PopupMenuButton<String>(
+            tooltip: 'JARVIS voice',
+            icon: const Icon(Icons.record_voice_over_outlined),
+            onSelected: _pickVoice,
+            itemBuilder: (_) => [
+              for (final v in _voices)
+                CheckedPopupMenuItem(value: v.$1, checked: _live.voice == v.$1, child: Row(children: [
+                  Icon(v.$3 ? Icons.female : Icons.male, size: 18),
+                  const SizedBox(width: 8),
+                  Text(v.$2),
+                ])),
+            ],
+          ),
           IconButton(
             tooltip: _speak ? 'Mute voice replies' : 'Speak replies',
             icon: Icon(_speak ? Icons.volume_up : Icons.volume_off),
@@ -396,6 +436,20 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
             child: Text(_statusText, key: ValueKey(_statusText), style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
           ),
         ),
+        if (_live.active && _mode == _Mode.listening)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 640),
+              child: Text(
+                _liveUser.isEmpty ? '...' : '"$_liveUser"',
+                textAlign: TextAlign.center,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 18, fontStyle: FontStyle.italic, color: context.cs.primary),
+              ),
+            ),
+          ),
         const SizedBox(height: 8),
         Expanded(child: _transcript(context)),
         _inputBar(context),

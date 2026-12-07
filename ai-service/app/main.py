@@ -263,7 +263,11 @@ You are speaking aloud in a live voice conversation with a lab teacher or assist
 """
 
 
+LIVE_VOICES = {"Aoede", "Kore", "Zephyr", "Leda", "Charon", "Puck", "Fenrir", "Orus"}
+
+
 class LiveReq(BaseModel):
+    voice: str = ""
     language: str = "en"
     localTime: str = ""
 
@@ -292,7 +296,7 @@ def live_session(req: LiveReq, authorization: str | None = Header(default=None))
         "model": model,
         "generationConfig": {
             "responseModalities": ["AUDIO"],
-            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": LIVE_VOICE}}},
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": req.voice if req.voice in LIVE_VOICES else LIVE_VOICE}}},
             **({"thinkingConfig": {"thinkingLevel": "minimal"}} if is31 else {"thinkingConfig": {"thinkingBudget": 0}}),
         },
         "systemInstruction": {"parts": [{"text": LIVE_SYSTEM + f" Current time: {when}. The user is {me.get('username')} (role {me.get('role')})."}]},

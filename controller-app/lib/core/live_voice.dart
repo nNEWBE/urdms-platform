@@ -39,6 +39,8 @@ class LiveVoice {
   final void Function(List<dynamic> pending) onPending; // risky actions that need Confirm
   final void Function(String message) onError;
   final void Function(double level) onLevel;
+  /// Gemini prebuilt voice name used for the next session.
+  String voice = 'Charon';
 
   static const _micRate = 16000;
   static const _outRate = 24000;
@@ -85,7 +87,7 @@ class LiveVoice {
     _set(LiveState.connecting);
     try {
       if (!await _rec.hasPermission()) throw 'Microphone permission denied';
-      final cfg = await _post('/live/session', {'language': 'en', 'localTime': DateTime.now().toString()});
+      final cfg = await _post('/live/session', {'voice': voice, 'language': 'en', 'localTime': DateTime.now().toString()});
       if (_closed) return;
       final ws = WebSocketChannel.connect(Uri.parse(cfg['url'] as String));
       await ws.ready.timeout(const Duration(seconds: 12));
