@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../core/agent_bridge.dart';
 import '../core/api.dart';
+import 'device_mode_page.dart';
 import 'kit.dart';
 import 'theme.dart';
 
@@ -126,6 +128,14 @@ class _LoginPageState extends State<LoginPage> {
                 ),
                 const SizedBox(height: 24),
                 AppButton('Sign in', busy: _busy, expand: true, onPressed: _busy ? null : _login),
+                if (AgentBridge.supported) ...[
+                  const SizedBox(height: 12),
+                  AppButton('Use this phone as a managed device',
+                      icon: Icons.phonelink_setup_outlined,
+                      variant: BtnVariant.ghost,
+                      expand: true,
+                      onPressed: () => openDeviceMode(Navigator.of(context))),
+                ],
               ]),
             ),
           ),

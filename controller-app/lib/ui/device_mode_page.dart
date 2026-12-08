@@ -1,0 +1,235 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../core/agent_bridge.dart';
+import '../core/api.dart';
+import 'kit.dart';
+import 'theme.dart';
+import 'widgets.dart';
+
+const deviceModeRoute = 'device-mode';
+
+/// Opens Device mode as its own screen (from the sign-in page or a urdms://pair link), replacing an
+/// already open one so links do not stack.
+void openDeviceMode(NavigatorState nav, {PairLink? link}) {
+  nav.popUntil((r) => r.settings.name != deviceModeRoute);
+  nav.push(MaterialPageRoute(
+    settings: const RouteSettings(name: deviceModeRoute),
+    builder: (_) => DeviceModePage(standalone: true, link: link),
+  ));
+}
+
+/// Android only: lets this phone be a managed device too (the embedded URDMS agent). Needs no console
+/// sign-in, so a student phone can be enrolled from the sign-in screen or a QR link.
+class DeviceModePage extends StatefulWidget {
+  final bool standalone;
+  final PairLink? link;
+  const DeviceModePage({super.key, this.standalone = false, this.link});
+
+  @override
+  State<DeviceModePage> createState() => _DeviceModePageState();
+}
+
+class _DeviceModePageState extends State<DeviceModePage> {
+  AgentStatus _s = const AgentStatus();
+  StreamSubscription<AgentStatus>? _sub;
+  late final _server = TextEditingController(text: widget.link?.server ?? Api.I.baseUrl);
+  late final _code = TextEditingController(text: widget.link?.code ?? '');
+  final _lab = TextEditingController(text: 'Mobile devices');
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = AgentBridge.status.listen((s) {
+      if (!mounted) return;
+      setState(() => _s = s);
+      if (s.paired && _server.text.isEmpty && s.server != null) _server.text = s.server!;
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    _server.dispose();
+    _code.dispose();
+    _lab.dispose();
+    super.dispose();
+  }
+
+  Future<void> _run(Future<AgentStatus> Function() fn, {String? success}) async {
+    setState(() => _busy = true);
+    final r = await guard(context, fn, success: success);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (r != null) _s = r;
+    });
+  }
+
+  static const _paired = 'Paired. This phone is now a managed device.';
+
+  Future<void> _pairWithCode() => _run(() => AgentBridge.pair(_server.text, _code.text.trim()), success: _paired);
+
+  /// Admins: create a code on the signed-in server and pair with it in one step.
+  Future<void> _pairHere() => _run(() async {
+        final r = await Api.I.post('/api/pairing-codes', {'lab': _lab.text.trim().isEmpty ? 'Mobile devices' : _lab.text.trim()});
+        return AgentBridge.pair(Api.I.baseUrl, r['code'].toString());
+      }, success: _paired);
+
+  Future<void> _unpair() async {
+    final ok = await confirm(context, 'Unpair this phone?',
+        'The agent stops and forgets its device token. An admin can then remove the device from Mobile devices.',
+        ok: 'Unpair', danger: true);
+    if (ok) await _run(AgentBridge.unpair, success: 'Unpaired');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _s;
+    final list = ListView(padding: pagePadding(context), children: [
+      if (!widget.standalone) const PageHeader('Device mode', subtitle: 'Let this phone be monitored and controlled too, alongside the console.'),
+      if (s.sharingWith != null) ...[
+        _SharingBanner(viewer: s.sharingWith!, onStop: () => _run(AgentBridge.revokeAccess, success: 'Screen sharing stopped')),
+        const SizedBox(height: 12),
+      ],
+      RowGroup(children: [
+        AppRow(
+          leading: const IconTile(Icons.phone_android_rounded),
+          title: s.paired ? 'Paired as device #${s.deviceId}' : 'Not paired',
+          subtitle: s.paired ? '${s.lab ?? 'Room not set'} · ${s.server}' : 'Pair with a 6-digit code from Mobile devices → Add mobile device.',
+          trailing: _StateBadge(s.paired ? s.state : 'unpaired'),
+        ),
+        if (s.paired)
+          AppRow(
+            leading: const IconTile(Icons.power_settings_new_rounded),
+            title: 'Agent',
+            subtitle: s.running
+                ? 'Running. The "Lab monitoring active" notification stays visible.'
+                : 'Stopped. This phone shows as offline and does not restart on its own.',
+            trailing: Switch(value: s.running, onChanged: _busy ? null : (v) => _run(v ? AgentBridge.start : AgentBridge.stop)),
+          ),
+        AppRow(
+          leading: const IconTile(Icons.touch_app_outlined),
+          title: 'Remote touch control',
+          subtitle: s.touchControl
+              ? 'On. Needed for touch, lock and showing the app in use.'
+              : 'Off. Turn on "URDMS remote control" in Accessibility to allow touch, lock and app monitoring.',
+          trailing: AppButton(s.touchControl ? 'Settings' : 'Enable', variant: BtnVariant.outline, compact: true, onPressed: AgentBridge.openAccessibility),
+        ),
+      ]),
+      if (s.paired) ...[
+        const SizedBox(height: 12),
+        RowGroup(children: [
+          AppRow(
+            leading: const IconTile(Icons.screen_share_outlined),
+            title: 'Remember screen-share approval',
+            subtitle: 'Ask once, not for every viewer, until you stop it. Android shows its capture indicator the whole time.',
+            trailing: Switch(value: s.keepAccess, onChanged: _busy ? null : (v) => _run(() => AgentBridge.setKeepAccess(v))),
+          ),
+          AppRow(
+            leading: const IconTile(Icons.stop_screen_share_outlined),
+            title: 'Screen access',
+            subtitle: s.sharingWith != null
+                ? 'Shared with ${s.sharingWith} now.'
+                : s.accessApproved
+                    ? 'Approved, waiting for a viewer. Nothing is sent until one connects.'
+                    : 'Not approved. A viewer must ask, and you tap Allow.',
+            trailing: AppButton('Stop now',
+                variant: BtnVariant.outline,
+                compact: true,
+                onPressed: s.accessApproved || s.sharingWith != null ? () => _run(AgentBridge.revokeAccess, success: 'Screen access stopped') : null),
+          ),
+        ]),
+      ],
+      const SizedBox(height: 12),
+      if (!s.paired) ...[
+        if (Api.I.loggedIn && Api.I.isAdmin) ...[
+          AppCard(
+            title: 'Pair with this server',
+            description: 'Creates a one-time code on ${Api.I.baseUrl} and pairs this phone with it.',
+            child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+              Expanded(child: AppField('Lab / room', controller: _lab)),
+              const SizedBox(width: 8),
+              AppButton('Pair', icon: Icons.link_rounded, busy: _busy, onPressed: _busy ? null : _pairHere),
+            ]),
+          ),
+          const SizedBox(height: 12),
+        ],
+        AppCard(
+          title: 'Pair with a code',
+          description: 'Get a code from an admin (Mobile devices → Add mobile device). It is valid for 10 minutes.',
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            AppField('Server', controller: _server, mono: true, keyboardType: TextInputType.url, hint: 'https://your-server.example.com'),
+            const SizedBox(height: 12),
+            AppField('Pairing code', controller: _code, mono: true, keyboardType: TextInputType.number, hint: '123456', onSubmitted: (_) => _pairWithCode()),
+            const SizedBox(height: 16),
+            Align(alignment: Alignment.centerRight, child: AppButton('Pair this phone', busy: _busy, onPressed: _busy ? null : _pairWithCode)),
+          ]),
+        ),
+      ] else
+        Align(
+          alignment: Alignment.centerLeft,
+          child: AppButton('Unpair this phone', icon: Icons.link_off_rounded, variant: BtnVariant.outline, onPressed: _busy ? null : _unpair),
+        ),
+      const SizedBox(height: 16),
+      AppCard(
+        muted: true,
+        title: 'This is official IT equipment monitoring',
+        child: Text(
+          'While the agent runs, a "Lab monitoring active" notification with this device\'s room is always shown. '
+          'An administrator sees the screen only after you tap Allow on Android\'s screen-capture prompt, and Android '
+          'shows its own capture indicator for as long as access lasts. Touch control works only if you turn it on in '
+          'Accessibility. Nothing here is hidden, and you can stop screen access at any time.',
+          style: context.tt.bodySmall,
+        ),
+      ),
+    ]);
+    if (!widget.standalone) return list;
+    return Scaffold(appBar: AppBar(title: const Text('Device mode')), body: SafeArea(top: false, child: list));
+  }
+}
+
+class _StateBadge extends StatelessWidget {
+  final String state;
+  const _StateBadge(this.state);
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, tone) = switch (state) {
+      'connected' => ('Online', BadgeTone.success),
+      'connecting' => ('Connecting', BadgeTone.warning),
+      'disconnected' => ('Reconnecting', BadgeTone.warning),
+      'rejected' => ('Rejected', BadgeTone.danger),
+      'stopped' => ('Stopped', BadgeTone.neutral),
+      _ => ('Off', BadgeTone.neutral),
+    };
+    return AppBadge(label, tone: tone, dot: true);
+  }
+}
+
+class _SharingBanner extends StatelessWidget {
+  final String viewer;
+  final VoidCallback onStop;
+  const _SharingBanner({required this.viewer, required this.onStop});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.pal.danger;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(Radii.lg),
+        border: Border.all(color: c.withValues(alpha: 0.35)),
+      ),
+      child: Row(children: [
+        Icon(Icons.screen_share_outlined, color: c),
+        const SizedBox(width: 12),
+        Expanded(child: Text('Your screen is shared with $viewer', style: context.tt.titleSmall)),
+        AppButton('Stop', variant: BtnVariant.destructive, compact: true, onPressed: onStop),
+      ]),
+    );
+  }
+}

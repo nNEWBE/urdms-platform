@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">URDMS Agent</string>
     <string name="control_label">URDMS remote control</string>
     <string name="control_description">Lets an authorized administrator tap and swipe on this device during a remote session that you approved. A notification is always shown while a session is active.</string>
 </resources>

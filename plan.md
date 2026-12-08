@@ -32,7 +32,8 @@ click opens the live screen and takes control.
                   │ LAN: direct host candidates · Internet: STUN/TURN
    ┌──────────────┴───────────────┐      ┌──────────────────────────┐
    │ WINDOWS AGENT                │      │ ANDROID AGENT            │
-   │ (agent-windows/, Java 21)    │      │ (agent-android/, Kotlin) │
+   │ (agent-windows/, Java 21)    │      │ (Kotlin, inside the      │
+   │                              │      │  controller-app APK)     │
    │ webrtc-java desktop capture  │      │ MediaProjection + WebRTC │
    │ Robot/SendInput input        │      │ AccessibilityService     │
    │ OSHI stats · JNA registry    │      │ gestures                 │

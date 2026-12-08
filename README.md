@@ -8,8 +8,8 @@ See **[plan.md](plan.md)** for the architecture, protocol, API and roadmap.
 ```
 server/          Core Server     Java 21 · Spring Boot · WebSocket hub · JWT/RBAC · audit · H2/PostgreSQL
 agent-windows/   Windows agent   Java 21 · WebRTC screen streaming · SendInput · registry scan · winget
-agent-android/   Android agent   Kotlin · MediaProjection · WebRTC · AccessibilityService
 controller-app/  Console         Flutter: Web · Android · iOS · Windows · macOS · Linux
+                 + Android agent (Kotlin, in the same app: "Device mode") · MediaProjection · WebRTC · AccessibilityService
 ai-service/      JARVIS          Python · FastAPI · Gemini function calling · approval gate · voice
 ```
 
@@ -62,8 +62,9 @@ cd ai-service; $env:GEMINI_API_KEY="..."; $env:URDMS_SERVER="http://localhost:80
 ```
 
 ### Android
-* **Agent (device to manage):** `cd agent-android; .\gradlew assembleDebug`, install `app/build/outputs/apk/debug/app-debug.apk`,
-  pair with a code, and enable *URDMS remote control* under Accessibility if you want touch control.
+* **One app for both roles:** `cd controller-app; flutter build apk`. The **URDMS** app is the console, and its
+  **Device mode** screen (on the sign-in screen: *Use this phone as a managed device*) pairs the phone as a managed device.
+  Pair with a code, and enable *URDMS remote control* under Accessibility if you want touch control.
   Android asks the device user to **Allow** screen capture for every session.
   The console's **Mobile devices** page has an *Add mobile device* flow with a code and QR; see [docs/mobile-devices.md](docs/mobile-devices.md) for enrolment, what works on Android and a manual test list.
 * **Console app (controller):** `cd controller-app; flutter build apk`, or just open `http://SERVER:8080` in the phone browser.

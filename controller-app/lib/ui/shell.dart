@@ -2,12 +2,14 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../core/agent_bridge.dart';
 import '../core/api.dart';
 import '../core/live.dart';
 import '../main.dart' show themeMode, setTheme;
 import 'admin_pages.dart';
 import 'bottom_bar.dart';
 import 'dashboard_page.dart';
+import 'device_mode_page.dart';
 import 'device_page.dart';
 import 'jarvis_page.dart';
 import 'mobile_page.dart';
@@ -44,6 +46,8 @@ class _ShellState extends State<Shell> {
         _Dest('Requests', Icons.inbox_outlined, Icons.inbox_rounded, 'Monitor', () => const RequestsPage()),
         _Dest('JARVIS', Icons.graphic_eq_rounded, Icons.graphic_eq_rounded, 'Monitor', () => const JarvisPage()),
         _Dest('Mobile devices', Icons.smartphone_outlined, Icons.smartphone_rounded, 'Monitor', () => const MobilePage()),
+        if (AgentBridge.supported)
+          _Dest('Device mode', Icons.phonelink_setup_outlined, Icons.phonelink_setup_rounded, 'Monitor', () => const DeviceModePage()),
         _Dest('Reports', Icons.insights_outlined, Icons.insights_rounded, 'Manage', () => const ReportsPage()),
         _Dest('Software Catalog', Icons.apps_outlined, Icons.apps_rounded, 'Manage', () => const CatalogPage()),
         _Dest('Blocklist', Icons.block_outlined, Icons.block_rounded, 'Manage', () => const BlocklistPage()),

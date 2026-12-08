@@ -13,5 +13,4 @@ server/data/
 server/*.log
 agent-windows/dev-home/
 ai-service/*.log
-agent-android/local.properties
 *.env

@@ -6,14 +6,30 @@ Phones and tablets are managed devices like lab PCs: they pair with a one-time c
 
 Before pairing a phone or tablet, post or hand out a notice saying the device is managed and monitored, and what that means in practice. In most places this is also a legal expectation for monitoring a device someone uses, not just good manners. [student-monitoring-notice.md](student-monitoring-notice.md) is a ready-to-edit template; the group/room name you put on it should match the **group name** you use when generating the pairing code below, since the agent shows that same name on the device.
 
+## One app: console and managed device
+
+There is a single Android app, **URDMS** (`com.urdms.urdms_controller`, built from `controller-app/`). It is the console, and its
+**Device mode** screen makes the same phone a managed device. The agent runs natively inside that app
+(`controller-app/android/app/src/main/kotlin/com/urdms/agent/`: foreground service, Accessibility service, screen-capture
+consent activity, boot receiver); the Flutter screen talks to it over the `urdms/agent` method channel and the
+`urdms/agent/status` event channel. Device mode needs no console sign-in, so a student phone only ever uses that screen.
+The separate `agent-android/` project (package `com.urdms.agent`) was merged into it and removed.
+
+The device pairing (server, device token, room) is stored natively in the `urdms_agent` SharedPreferences file. The console's
+own operator login is in Flutter's `FlutterSharedPreferences`; the two are independent, so signing out of the console does not
+unpair the phone and unpairing does not sign you out.
+
 ## Enrol a phone or tablet
 
 1. Console: **Mobile devices -> Add mobile device** (admin). Pick a group name and tap *Generate code*. The code is valid 10 minutes and single use.
-2. On the device install the agent APK. Build it with `cd agent-android; .\gradlew assembleDebug`, then `app/build/outputs/apk/debug/app-debug.apk` (allow "install unknown apps" for the file manager or use `adb install -r`).
-3. Open **URDMS Agent**, allow notifications. Either scan the QR code from the console with the camera and open the link (`urdms://pair?server=...&code=...`, which only fills the two fields in) or type the server address and the 6-digit code.
-4. Tap **Pair this device**. The agent starts and the device shows as online within seconds.
-5. Tap **Enable remote touch control (Accessibility)** and switch on **URDMS remote control**. Needed for touch/swipe/keys, *Lock* and the "app in use" display.
-6. Settings -> Apps -> URDMS Agent -> Battery: **Unrestricted**, otherwise vendors such as Xiaomi/Samsung may stop the agent in the background.
+2. On the device install the URDMS app: `cd controller-app; flutter build apk`, then `build/app/outputs/flutter-apk/app-release.apk` (allow "install unknown apps" for the file manager or use `adb install -r`).
+3. Open **URDMS**. On the sign-in screen tap **Use this phone as a managed device** (admins who are signed in: **Device mode** in the menu). Either scan the QR code from the console with the camera and open the link (`urdms://pair?server=...&code=...`, which opens Device mode with the two fields filled in) or type the server address and the 6-digit code. A signed-in admin can also tap **Pair with this server**, which creates the code and pairs in one step.
+4. Tap **Pair this phone** and allow notifications. The agent starts and the device shows as online within seconds.
+5. Tap **Enable** next to *Remote touch control* and switch on **URDMS remote control**. Needed for touch/swipe/keys, *Lock* and the "app in use" display.
+6. Settings -> Apps -> URDMS -> Battery: **Unrestricted**, otherwise vendors such as Xiaomi/Samsung may stop the agent in the background.
+
+Device mode also has the *Agent* on/off switch (a stopped agent is not restarted after a reboot), *Remember screen-share
+approval*, *Stop now* for screen access, and *Unpair*.
 
 The server address must be reachable from the phone (LAN IP, Tailscale address or the public HTTPS name). `localhost` does not work. The console warns about it in the dialog.
 
@@ -26,7 +42,7 @@ The server address must be reachable from the phone (LAN IP, Tailscale address o
 | Battery, charging, network (Wi-Fi/Mobile/...), phone vs tablet | yes | heartbeat fields `battery`, `charging`, `network`, `formFactor`; server passes them through to the console |
 | App in use / blocklist alerts | yes, with Accessibility on | package name is matched against the blocklist like a process name |
 | Live thumbnail in the grid | **no** | Android needs the user's consent for every screen capture, so there is no silent screenshot; cards show a device glyph |
-| View screen (WebRTC) | yes | the device user taps **Allow** on Android's capture prompt. With *Remember screen-share approval* on in the agent (default), the approval is kept while the agent runs, so later viewer sessions start without a prompt. Android's own capture indicator and a notification stay visible; *Stop screen access now* in the agent, or stopping it from Android's status bar, ends it and the next session asks again. Without the switch it asks every session |
+| View screen (WebRTC) | yes | the device user taps **Allow** on Android's capture prompt. With *Remember screen-share approval* on in Device mode (default), the approval is kept while the agent runs, so later viewer sessions start without a prompt. Android's own capture indicator and a notification stay visible; *Stop now* in Device mode, or stopping it from Android's status bar, ends it and the next session asks again. Without the switch it asks every session |
 | Remote control | yes, with Accessibility on | tap, swipe, scroll, typing into the focused field, Back / Home / Recents / Notifications / Quick settings / Power menu / Lock in the key menu. Right-click = Back |
 | Lock | yes, with Accessibility on, Android 9+ | does not unlock; the user's PIN is still needed |
 | Message | yes | shown as a notification |
@@ -54,4 +70,4 @@ Not verified on hardware in the session that wrote this; run these before relyin
 6. *Apps -> Scan*: list loads; *Open on device* launches the app; *Uninstall* shows Android's confirmation.
 7. Switch Wi-Fi to mobile data: network badge changes, and the agent reconnects if the link drops.
 8. Phone and tablet: tablet shows the tablet glyph (smallest width >= 600dp).
-9. Open the QR link on the phone: the agent opens with server and code prefilled.
+9. Open the QR link on the phone: the URDMS app opens Device mode with server and code prefilled.

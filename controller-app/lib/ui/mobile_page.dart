@@ -99,7 +99,7 @@ class _MobilePageState extends State<MobilePage> {
               child: EmptyState(
                 Icons.smartphone_rounded,
                 all.isEmpty
-                    ? 'No mobile devices yet.\nInstall the URDMS Agent on an Android phone or tablet and pair it with a one-time code.'
+                    ? 'No mobile devices yet.\nInstall the URDMS app on an Android phone or tablet, open Device mode and pair it with a one-time code.'
                     : 'No mobile devices match your filters.',
                 actionLabel: all.isEmpty && Api.I.isAdmin ? 'Add mobile device' : null,
                 onAction: () => showAddMobileDialog(context),
@@ -356,9 +356,9 @@ Future<void> showAddMobileDialog(BuildContext context) async {
         const SizedBox(height: 16),
         Text('Steps on the phone or tablet', style: c.tt.titleSmall),
         const SizedBox(height: 6),
-        step(1, 'Install the URDMS Agent app (agent-android APK) and open it. Allow notifications.'),
-        step(2, 'Scan the QR code below with the camera and open the link, or type the server address and code into the agent.'),
-        step(3, 'Tap "Pair this device". It appears here as online within seconds.'),
+        step(1, 'Install the URDMS app. No sign-in is needed on the phone: open it and tap "Use this phone as a managed device".'),
+        step(2, 'Scan the QR code below with the camera and open the link, or type the server address and code into Device mode.'),
+        step(3, 'Tap "Pair this phone" and allow notifications. It appears here as online within seconds.'),
         step(4, 'Tap "Enable remote touch control", then switch on "URDMS remote control" in Accessibility. Needed for touch, lock and app monitoring.'),
         step(5, 'Set the app\'s battery usage to "Unrestricted" so Android does not stop the agent in the background.'),
         const SizedBox(height: 12),
@@ -370,7 +370,7 @@ Future<void> showAddMobileDialog(BuildContext context) async {
           ),
         ),
         const SizedBox(height: 6),
-        Center(child: Text('Opens the agent with the server and code filled in.', style: c.tt.bodySmall)),
+        Center(child: Text('Opens Device mode in the URDMS app with the server and code filled in.', style: c.tt.bodySmall)),
         const SizedBox(height: 16),
         Align(alignment: Alignment.centerRight, child: AppButton('Done', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c))),
       ]);

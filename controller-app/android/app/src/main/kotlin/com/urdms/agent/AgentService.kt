@@ -42,6 +42,21 @@ class AgentService : Service() {
         private const val CH_AGENT = "agent"
         private const val CH_SESSION = "session"
         private const val NOTIF_ID = 1
+
+        /** Live status for the in-app Device mode screen: stopped, connecting, connected, disconnected, rejected. */
+        @Volatile var state = "stopped"; private set
+        /** Viewer name while a session is live. */
+        @Volatile var sharingWith: String? = null; private set
+        /** A screen-capture approval is being kept between sessions. */
+        @Volatile var accessApproved = false; private set
+        @Volatile var onChange: (() -> Unit)? = null
+    }
+
+    private fun publish(newState: String = state) {
+        state = newState
+        sharingWith = session?.viewer
+        accessApproved = host != null
+        main.post { onChange?.invoke() }
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -62,6 +77,7 @@ class AgentService : Service() {
         nm.createNotificationChannel(NotificationChannel(CH_AGENT, "Lab monitoring status", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_SESSION, "Lab monitoring: remote session requests", NotificationManager.IMPORTANCE_HIGH))
         startFg("Connecting to ${Prefs.server(this)}", false)
+        publish("connecting")
         connect()
         main.postDelayed(object : Runnable {
             override fun run() { heartbeat(); if (!stopped) main.postDelayed(this, 5000) }
@@ -70,7 +86,7 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PROJECTION_RESULT) onProjectionResult(intent)
-        if (intent?.action == ACTION_REVOKE_CAPTURE) { session?.close(true); releaseHost(); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false) }
+        if (intent?.action == ACTION_REVOKE_CAPTURE) { session?.close(true); releaseHost(); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false); publish() }
         return START_STICKY
     }
 
@@ -79,6 +95,7 @@ class AgentService : Service() {
         session?.close(true)
         releaseHost()
         ws?.close(1000, "stopped")
+        publish("stopped")
         super.onDestroy()
     }
 
@@ -90,7 +107,9 @@ class AgentService : Service() {
 
     private fun startFg(text: String, projectingNow: Boolean) {
         val projecting = projectingNow || host != null
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        // Opens the app (console + Device mode); the agent no longer has an activity of its own.
+        val launch = packageManager.getLaunchIntentForPackage(packageName) ?: Intent()
+        val open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CH_AGENT)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
             .setContentTitle(if (session != null || projectingNow) "Your screen is being shared" else if (host != null) "Screen access approved" else labTitle())
@@ -114,6 +133,7 @@ class AgentService : Service() {
                 send(JSONObject().put("type", "hello").put("hostname", "${Build.MANUFACTURER} ${Build.MODEL}")
                     .put("os", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})").put("platform", "android").put("agentVersion", "1.0.0"))
                 main.post { startFg("Connected to $server", session != null) }
+                publish("connected")
             }
             override fun onMessage(webSocket: WebSocket, text: String) { main.post { handle(JSONObject(text)) } }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
@@ -126,9 +146,10 @@ class AgentService : Service() {
         connected = false
         main.post {
             session?.close(false); session = null
-            if (code == 1008) { startFg("Rejected by server ($reason). Pair again.", false); return@post }
             if (stopped) return@post
+            if (code == 1008) { startFg("Rejected by server ($reason). Pair again.", false); publish("rejected"); return@post }
             startFg("Disconnected - retrying in ${backoff}s", false)
+            publish("disconnected")
             main.postDelayed({ connect() }, backoff * 1000)
             backoff = (backoff * 2).coerceAtMost(30)
         }
@@ -173,7 +194,7 @@ class AgentService : Service() {
         when (m.optString("type")) {
             "welcome" -> {
                 val lab = m.optString("lab", "")
-                if (lab != Prefs.lab(this)) { Prefs.saveLab(this, lab); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false) }
+                if (lab != Prefs.lab(this)) { Prefs.saveLab(this, lab); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false); publish() }
             }
             "command" -> runCommand(m)
             "session_start" -> if (host != null) startSession(m.optString("sessionId"), m) else askConsent(m)
@@ -278,13 +299,14 @@ class AgentService : Service() {
         h.setActive(true)
         // A failure while building the WebRTC session must end the session, not crash the whole agent.
         session = try {
-            RtcSession(this, sid, req.optBoolean("control"), req.optJSONArray("iceServers") ?: JSONArray(), h) { sessionEnded() }
+            RtcSession(this, sid, req.optString("viewer"), req.optBoolean("control"), req.optJSONArray("iceServers") ?: JSONArray(), h) { sessionEnded() }
         } catch (e: Exception) {
             Log.e(TAG, "Could not start session $sid", e)
             send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", "Could not start screen sharing: ${e.message ?: e}"))
             sessionEnded()
             null
         }
+        publish()
     }
 
     private var replacing = false
@@ -295,7 +317,8 @@ class AgentService : Service() {
         host?.setActive(false)
         // Unless the user chose to remember the approval, the next session asks again.
         if (!Prefs.keepAccess(this)) releaseHost()
-        startFg(if (host != null) "Screen access approved, waiting for a viewer" else if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
+        if (!stopped) startFg(if (host != null) "Screen access approved, waiting for a viewer" else if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
+        publish()
     }
 
     /** Stops the screen capture (the user revoked access, or Android ended the projection). */
@@ -303,6 +326,7 @@ class AgentService : Service() {
         val h = host ?: return
         host = null
         h.release()
+        publish()
     }
 
     private fun screenPx(): Pair<Int, Int> {
@@ -384,7 +408,7 @@ class AgentService : Service() {
     // ------------------------------------------------------------ WebRTC session
 
     inner class RtcSession(
-        private val service: AgentService, val id: String, private val control: Boolean,
+        private val service: AgentService, val id: String, val viewer: String, private val control: Boolean,
         ice: JSONArray, private val host: CaptureHost, private val onClosed: () -> Unit,
     ) {
         private val pc: PeerConnection
