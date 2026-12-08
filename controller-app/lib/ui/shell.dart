@@ -40,6 +40,7 @@ class _ShellState extends State<Shell> {
         _Dest('Software Catalog', Icons.apps_rounded, () => const CatalogPage()),
         _Dest('Blocklist', Icons.block_rounded, () => const BlocklistPage()),
         _Dest('Users', Icons.manage_accounts_rounded, () => const UsersPage(), adminOnly: true),
+        _Dest('Server', Icons.memory_rounded, () => const ServerPage(), adminOnly: true),
         _Dest('Audit Log', Icons.receipt_long_rounded, () => const AuditPage(), adminOnly: true),
         _Dest('Settings', Icons.settings_rounded, () => const SettingsPage()),
       ].where((d) => !d.adminOnly || Api.I.isAdmin).toList();

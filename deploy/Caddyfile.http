@@ -1,0 +1,5 @@
+# Plain-HTTP test variant (no domain yet). Replace with Caddyfile + DuckDNS for HTTPS.
+:80 {
+	encode zstd gzip
+	reverse_proxy server:8080
+}

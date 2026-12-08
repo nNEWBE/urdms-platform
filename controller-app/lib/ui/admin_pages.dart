@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
@@ -353,5 +355,77 @@ class _ReportsPageState extends State<ReportsPage> {
         },
       ),
     );
+  }
+}
+
+
+/// Host resource usage (CPU / RAM / swap / disk), admin only. Auto-refreshes every 5 s.
+class ServerPage extends StatefulWidget {
+  const ServerPage({super.key});
+
+  @override
+  State<ServerPage> createState() => _ServerPageState();
+}
+
+class _ServerPageState extends State<ServerPage> {
+  Map? _d;
+  Object? _err;
+  Timer? _t;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _t = Timer.periodic(const Duration(seconds: 5), (_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _t?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final d = await Api.I.get('/api/admin/system');
+      if (mounted) setState(() { _d = d as Map; _err = null; });
+    } catch (e) {
+      if (mounted) setState(() => _err = e);
+    }
+  }
+
+  Widget _bar(String label, num used, num total, String unit) {
+    final frac = total <= 0 ? 0.0 : (used / total).clamp(0.0, 1.0).toDouble();
+    final color = frac > 0.9 ? Colors.red : frac > 0.75 ? Colors.orange : Colors.green;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('$label: ${used.toStringAsFixed(unit == 'GB' ? 1 : 0)} / ${total.toStringAsFixed(unit == 'GB' ? 1 : 0)} $unit used, '
+            '${(total - used).toStringAsFixed(unit == 'GB' ? 1 : 0)} $unit remaining (${(frac * 100).round()}%)'),
+        const SizedBox(height: 4),
+        LinearProgressIndicator(value: frac, minHeight: 14, color: color, borderRadius: BorderRadius.circular(6)),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_err != null && _d == null) return ListView(children: [EmptyState(Icons.error_outline, '$_err')]);
+    final d = _d;
+    if (d == null) return const Center(child: CircularProgressIndicator());
+    final cores = (d['cores'] as num).toInt();
+    final load = (d['load1'] as num?)?.toDouble();
+    final up = (d['uptimeSeconds'] as num).toInt();
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      Text('Server resources', style: Theme.of(context).textTheme.headlineSmall),
+      const SizedBox(height: 4),
+      Text('${d['os']} · $cores CPU cores · up ${up ~/ 86400}d ${(up % 86400) ~/ 3600}h ${(up % 3600) ~/ 60}m · refreshes every 5 s'),
+      const SizedBox(height: 12),
+      _bar('CPU load (1 min)', load ?? 0, cores, 'cores'),
+      _bar('Memory', d['memUsedMb'] as num, d['memTotalMb'] as num, 'MB'),
+      if ((d['swapTotalMb'] as num) > 0) _bar('Swap', d['swapUsedMb'] as num, d['swapTotalMb'] as num, 'MB'),
+      _bar('Disk', (d['diskTotalGb'] as num) - (d['diskFreeGb'] as num), d['diskTotalGb'] as num, 'GB'),
+      _bar('URDMS server heap', d['jvmHeapUsedMb'] as num, d['jvmHeapMaxMb'] as num, 'MB'),
+    ]);
   }
 }
