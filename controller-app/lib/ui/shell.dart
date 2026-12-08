@@ -12,6 +12,7 @@ import 'device_page.dart';
 import 'jarvis_page.dart';
 import 'requests_page.dart';
 import 'settings_page.dart';
+import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -60,13 +61,13 @@ class _ShellState extends State<Shell> {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           backgroundColor: context.pal.danger,
           content: Row(children: [
-            const Icon(Icons.warning_amber_rounded, color: Colors.white),
+            Icon(Icons.warning_amber_rounded, color: context.cs.onError, size: 18),
             const SizedBox(width: 10),
-            Expanded(child: Text('${m['device']}: ${m['message']}', style: const TextStyle(color: Colors.white))),
+            Expanded(child: Text('${m['device']}: ${m['message']}', style: TextStyle(color: context.cs.onError, fontWeight: FontWeight.w500))),
           ]),
           action: SnackBarAction(
-            label: 'OPEN',
-            textColor: Colors.white,
+            label: 'Open',
+            textColor: context.cs.onError,
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: m['deviceId'] as int))),
           ),
         ));
@@ -92,7 +93,7 @@ class _ShellState extends State<Shell> {
     final width = MediaQuery.sizeOf(context).width;
     final wide = width >= 900;
     final page = AnimatedSwitcher(
-      duration: kMed,
+      duration: kFast,
       switchInCurve: kEase,
       switchOutCurve: Curves.easeIn,
       transitionBuilder: (child, anim) => FadeTransition(
@@ -114,8 +115,12 @@ class _ShellState extends State<Shell> {
     final bottomIndex = _index < 3 ? _index : 3;
     return Scaffold(
       appBar: AppBar(
-        titleSpacing: 20,
-        title: Text(dests[_index].label),
+        titleSpacing: 16,
+        title: Row(children: [
+          const BrandMark(size: 26),
+          const SizedBox(width: 12),
+          Expanded(child: Text(dests[_index].label, overflow: TextOverflow.ellipsis)),
+        ]),
         actions: const [Padding(padding: EdgeInsets.only(right: 16), child: _ConnectionPill())],
       ),
       body: page,
@@ -168,10 +173,11 @@ class _ShellState extends State<Shell> {
             const SizedBox(height: 12),
             for (var i = 3; i < dests.length; i++)
               ListTile(
-                leading: Icon(_index == i ? dests[i].iconOn : dests[i].icon, color: _index == i ? c.cs.primary : null),
-                title: Text(dests[i].label, style: TextStyle(fontWeight: _index == i ? FontWeight.w700 : FontWeight.w500)),
+                leading: Icon(_index == i ? dests[i].iconOn : dests[i].icon, color: _index == i ? c.cs.onSurface : null),
+                title: Text(dests[i].label, style: TextStyle(fontWeight: _index == i ? FontWeight.w600 : FontWeight.w500)),
                 selected: _index == i,
-                selectedTileColor: c.cs.primaryContainer.withValues(alpha: 0.5),
+                minTileHeight: 48,
+                selectedTileColor: c.cs.surfaceContainer,
                 onTap: () {
                   Navigator.pop(c);
                   _go(i);
@@ -216,13 +222,12 @@ class _ConnectionPill extends StatelessWidget {
         final c = s == 'connected' ? p.success : (s == 'connecting' ? p.warning : p.danger);
         return Tooltip(
           message: 'Server: ${Api.I.baseUrl}',
-          child: AnimatedContainer(
-            duration: kMed,
-            padding: const EdgeInsets.fromLTRB(4, 2, 12, 2),
-            decoration: BoxDecoration(color: c.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(30)),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(4, 3, 10, 3),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(Radii.md), border: Border.all(color: context.line)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              PulseDot(color: c, size: 8, pulse: s == 'connected' || s == 'connecting'),
-              Text(s[0].toUpperCase() + s.substring(1), style: TextStyle(color: c, fontSize: 12, fontWeight: FontWeight.w700)),
+              PulseDot(color: c, size: 7, pulse: s == 'connected' || s == 'connecting'),
+              Text(s[0].toUpperCase() + s.substring(1), style: context.tt.labelMedium),
             ]),
           ),
         );
@@ -245,9 +250,10 @@ class _UserTile extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(Radii.md),
-        gradient: LinearGradient(colors: [context.cs.primary, context.pal.accent]),
+        color: context.cs.surfaceContainerHighest,
+        border: Border.all(color: context.line),
       ),
-      child: Text(name.characters.first.toUpperCase(), style: TextStyle(color: context.cs.onPrimary, fontWeight: FontWeight.w800, fontSize: 17)),
+      child: Text(name.characters.first.toUpperCase(), style: context.tt.titleSmall),
     );
     if (compact) {
       return Tooltip(message: '$name · Sign out', child: InkWell(borderRadius: BorderRadius.circular(Radii.md), onTap: onSignOut, child: avatar));
@@ -255,7 +261,6 @@ class _UserTile extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: context.cs.surfaceContainer,
         borderRadius: BorderRadius.circular(Radii.lg),
         border: Border.all(color: context.cs.outlineVariant),
       ),
@@ -264,8 +269,8 @@ class _UserTile extends StatelessWidget {
         const SizedBox(width: 12),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(name, style: const TextStyle(fontWeight: FontWeight.w700), overflow: TextOverflow.ellipsis),
-            Text(Api.I.role ?? '', style: TextStyle(fontSize: 12, color: context.cs.onSurfaceVariant)),
+            Text(name, style: context.tt.titleSmall, overflow: TextOverflow.ellipsis),
+            Text(Api.I.role ?? '', style: context.tt.bodySmall),
           ]),
         ),
         ValueListenableBuilder<ThemeMode>(
@@ -300,23 +305,12 @@ class _Sidebar extends StatelessWidget {
     for (final d in dests) {
       if (!sections.contains(d.section)) sections.add(d.section);
     }
-    final logo = Container(
-      width: 40,
-      height: 40,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(Radii.md),
-        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [cs.primary, context.pal.accent]),
-        boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.35), blurRadius: 14, offset: const Offset(0, 5))],
-      ),
-      child: Icon(Icons.hub_rounded, color: cs.onPrimary, size: 22),
-    );
-
     return AnimatedContainer(
       duration: kMed,
       curve: kEase,
       width: extended ? 272 : 80,
       decoration: BoxDecoration(
-        color: context.isDark ? const Color(0xFF0D111A) : Colors.white,
+        color: context.isDark ? const Color(0xFF0B0B0D) : Colors.white,
         border: Border(right: BorderSide(color: cs.outlineVariant)),
       ),
       child: SafeArea(
@@ -324,16 +318,7 @@ class _Sidebar extends StatelessWidget {
           Padding(
             padding: EdgeInsets.fromLTRB(extended ? 20 : 0, 22, extended ? 20 : 0, 14),
             child: Row(mainAxisAlignment: extended ? MainAxisAlignment.start : MainAxisAlignment.center, children: [
-              logo,
-              if (extended) ...[
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('URDMS', style: context.tt.titleMedium?.copyWith(letterSpacing: 1.2, fontWeight: FontWeight.w800)),
-                    Text('Device console', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-                  ]),
-                ),
-              ],
+              BrandLogo(size: extended ? 30 : 34, wordmark: extended),
             ]),
           ),
           Expanded(
@@ -344,7 +329,7 @@ class _Sidebar extends StatelessWidget {
                   if (extended)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(12, 14, 12, 6),
-                      child: Text(sec.toUpperCase(), style: TextStyle(fontSize: 11, letterSpacing: 1.1, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant)),
+                      child: Text(sec, style: context.tt.labelMedium?.copyWith(color: cs.onSurfaceVariant)),
                     )
                   else
                     const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Divider()),
@@ -386,9 +371,9 @@ class _NavItemState extends State<_NavItem> {
   Widget build(BuildContext context) {
     final cs = context.cs;
     final sel = widget.selected;
-    final fg = sel ? cs.primary : cs.onSurfaceVariant;
-    final bg = sel ? cs.primary.withValues(alpha: 0.14) : (_hover ? cs.onSurface.withValues(alpha: 0.06) : Colors.transparent);
-    final icon = _AlertBadge(show: widget.badge, child: Icon(sel ? widget.dest.iconOn : widget.dest.icon, color: fg, size: 22));
+    final fg = sel ? cs.onSurface : cs.onSurfaceVariant;
+    final bg = sel ? cs.surfaceContainer : (_hover ? cs.onSurface.withValues(alpha: 0.05) : Colors.transparent);
+    final icon = _AlertBadge(show: widget.badge, child: Icon(sel ? widget.dest.iconOn : widget.dest.icon, color: sel ? context.pal.accent : fg, size: 20));
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
@@ -403,27 +388,23 @@ class _NavItemState extends State<_NavItem> {
             child: AnimatedContainer(
               duration: kFast,
               curve: kEase,
-              height: 46,
-              padding: EdgeInsets.symmetric(horizontal: widget.extended ? 12 : 0),
-              decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Radii.md)),
+              height: 40,
+              padding: EdgeInsets.symmetric(horizontal: widget.extended ? 10 : 0),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(Radii.md),
+                border: Border.all(color: sel ? context.line : Colors.transparent),
+              ),
               child: Row(
                 mainAxisAlignment: widget.extended ? MainAxisAlignment.start : MainAxisAlignment.center,
                 children: [
-                  AnimatedContainer(
-                    duration: kMed,
-                    curve: kEase,
-                    width: 3,
-                    height: sel ? 20 : 0,
-                    margin: EdgeInsets.only(right: widget.extended ? 10 : 0),
-                    decoration: BoxDecoration(color: cs.primary, borderRadius: BorderRadius.circular(3)),
-                  ),
                   icon,
                   if (widget.extended) ...[
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(widget.dest.label,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: sel ? cs.onSurface : cs.onSurfaceVariant, fontWeight: sel ? FontWeight.w700 : FontWeight.w500)),
+                          style: context.tt.labelLarge?.copyWith(color: fg)),
                     ),
                   ],
                 ],

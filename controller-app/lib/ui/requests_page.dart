@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/live.dart';
+import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -75,17 +76,14 @@ class _RequestsPageState extends State<RequestsPage> {
         final mb = b['name'].toString().toLowerCase().contains(want) || want.contains(b['name'].toString().toLowerCase().split(' ').first);
         return ma == mb ? 0 : (ma ? -1 : 1);
       });
-    final item = await showDialog<Map>(
-      context: context,
-      builder: (c) => SimpleDialog(
-        title: Text('Install for ${r['deviceName']}'),
-        children: [
-          for (final i in list)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, i),
-              child: ListTile(title: Text(i['name']), subtitle: Text(i['wingetId'])),
-            ),
-        ],
+    final item = await showAppDialog<Map>(
+      context,
+      title: 'Install for ${r['deviceName']}',
+      description: 'Pick a package from the approved catalog.',
+      body: Builder(
+        builder: (c) => RowGroup(children: [
+          for (final i in list) AppRow(title: i['name'], subtitle: i['wingetId'], onTap: () => Navigator.pop(c, i)),
+        ]),
       ),
     );
     if (item == null || !mounted) return;
@@ -116,7 +114,7 @@ class _RequestsPageState extends State<RequestsPage> {
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(children: [
-          for (final s in ['PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'ALL'])
+          for (final s in ['PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'ALL']) ...[
             ChoiceChip(
               label: Text(s[0] + s.substring(1).toLowerCase()),
               selected: _status == s,
@@ -125,6 +123,8 @@ class _RequestsPageState extends State<RequestsPage> {
                 _load();
               },
             ),
+            const SizedBox(width: 6),
+          ],
             ]),
           ),
           SizedBox(
@@ -153,48 +153,48 @@ class _RequestsPageState extends State<RequestsPage> {
                       itemCount: _items.length,
                       itemBuilder: (_, i) {
                         final r = _items[i];
-                        return FadeSlideIn(delay: FadeSlideIn.stagger(i, stepMs: 35), child: Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: AppCard(
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                               Row(children: [
-                                Container(
-                                  margin: const EdgeInsets.only(right: 10),
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(color: context.cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
-                                  child: Text('#${r['id']}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
-                                ),
-                                Expanded(child: Text('${r['software']}', style: Theme.of(context).textTheme.titleMedium)),
+                                Text('#${r['id']}', style: context.mono(size: 12.5, color: context.cs.onSurfaceVariant)),
+                                const SizedBox(width: 10),
+                                Expanded(child: Text('${r['software']}', style: context.tt.titleMedium)),
                                 StatusChip(r['status']),
                               ]),
-                              const SizedBox(height: 6),
-                              Text('${r['requestType']} · student ${r['studentId']} · ${r['deviceName']} (ID ${r['deviceId']}, ${r['deviceIp'] ?? '-'})'),
-                              Text(fmtTime(r['createdAt']), style: Theme.of(context).textTheme.bodySmall),
-                              const SizedBox(height: 6),
-                              Text('Reason: ${r['reason']}'),
+                              const SizedBox(height: 8),
+                              Text('${r['requestType']}, student ${r['studentId']}, ${r['deviceName']} (ID ${r['deviceId']}, ${r['deviceIp'] ?? '-'})', style: context.tt.bodyMedium),
+                              const SizedBox(height: 2),
+                              Text(fmtTime(r['createdAt']), style: context.tt.bodySmall),
+                              if ((r['reason'] ?? '').toString().isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Text('Reason: ${r['reason']}', style: context.tt.bodyMedium),
+                              ],
                               if ((r['reply'] ?? '').toString().isNotEmpty)
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 6),
-                                  child: Text('Reply (${r['handledBy'] ?? ''}): ${r['reply']}',
-                                      style: TextStyle(color: Theme.of(context).colorScheme.primary)),
+                                Container(
+                                  margin: const EdgeInsets.only(top: 10),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(color: context.cs.surfaceContainer, borderRadius: BorderRadius.circular(Radii.md)),
+                                  child: Text('Reply from ${r['handledBy'] ?? 'staff'}: ${r['reply']}', style: context.tt.bodySmall?.copyWith(color: context.cs.onSurface)),
                                 ),
                               if (Api.I.isOperator) ...[
-                                const SizedBox(height: 8),
-                                Wrap(spacing: 8, runSpacing: 6, children: [
+                                const SizedBox(height: 14),
+                                Wrap(spacing: 8, runSpacing: 8, children: [
                                   if (r['status'] == 'PENDING') ...[
-                                    FilledButton.icon(onPressed: () => _update(r, 'APPROVED', askReply: true), icon: const Icon(Icons.check), label: const Text('Approve')),
-                                    OutlinedButton.icon(onPressed: () => _update(r, 'REJECTED', askReply: true), icon: const Icon(Icons.close), label: const Text('Reject')),
+                                    AppButton('Approve', icon: Icons.check, compact: true, onPressed: () => _update(r, 'APPROVED', askReply: true)),
+                                    AppButton('Reject', icon: Icons.close, compact: true, variant: BtnVariant.outline, onPressed: () => _update(r, 'REJECTED', askReply: true)),
                                   ],
                                   if (Api.I.isAdmin && (r['status'] == 'PENDING' || r['status'] == 'APPROVED'))
-                                    FilledButton.tonalIcon(onPressed: () => _installFor(r), icon: const Icon(Icons.download), label: const Text('Install now')),
+                                    AppButton('Install now', icon: Icons.download, compact: true, variant: BtnVariant.secondary, onPressed: () => _installFor(r)),
                                   if (r['status'] == 'APPROVED')
-                                    OutlinedButton.icon(onPressed: () => _update(r, 'COMPLETED', askReply: true), icon: const Icon(Icons.done_all), label: const Text('Mark completed')),
-                                  TextButton.icon(onPressed: () => _update(r, r['status'], askReply: true), icon: const Icon(Icons.reply), label: const Text('Reply')),
+                                    AppButton('Mark completed', icon: Icons.done_all, compact: true, variant: BtnVariant.outline, onPressed: () => _update(r, 'COMPLETED', askReply: true)),
+                                  AppButton('Reply', icon: Icons.reply, compact: true, variant: BtnVariant.ghost, onPressed: () => _update(r, r['status'], askReply: true)),
                                 ]),
                               ],
                             ]),
                           ),
-                        ));
+                        );
                       },
                     ),
                   ),

@@ -6,6 +6,7 @@ import '../core/api.dart';
 import '../core/live.dart';
 import 'device_page.dart';
 import 'remote_page.dart';
+import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -53,11 +54,7 @@ class _DashboardPageState extends State<DashboardPage> {
                   subtitle: list.isEmpty ? 'Waiting for devices' : '$online of ${list.length} devices online',
                   actions: [
                     if (Api.I.isAdmin)
-                      FilledButton.icon(
-                        onPressed: () => showPairingDialog(context, _lab),
-                        icon: const Icon(Icons.add_rounded),
-                        label: const Text('Add device'),
-                      ),
+                      AppButton('Add device', icon: Icons.add_rounded, compact: narrow, onPressed: () => showPairingDialog(context, _lab)),
                   ],
                 ),
                 LayoutBuilder(builder: (context, c) {
@@ -137,15 +134,7 @@ class _FilterBar extends StatelessWidget {
         onChanged: onQuery,
       ),
     );
-    final toggle = SegmentedButton<bool>(
-      showSelectedIcon: false,
-      segments: const [
-        ButtonSegment(value: true, icon: Icon(Icons.event_seat_rounded, size: 18), label: Text('Seats')),
-        ButtonSegment(value: false, icon: Icon(Icons.view_list_rounded, size: 18), label: Text('List')),
-      ],
-      selected: {seatView},
-      onSelectionChanged: (s) => onView(s.first),
-    );
+    final toggle = AppTabs(labels: const ['Seats', 'List'], index: seatView ? 0 : 1, onChanged: (i) => onView(i == 0));
     final chips = labs.length < 2
         ? null
         : SingleChildScrollView(
@@ -200,9 +189,9 @@ class _AlertsPanel extends StatelessWidget {
     return FadeSlideIn(
       child: Container(
         decoration: BoxDecoration(
-          color: danger.withValues(alpha: 0.08),
+          color: danger.withValues(alpha: 0.05),
           borderRadius: BorderRadius.circular(Radii.lg),
-          border: Border.all(color: danger.withValues(alpha: 0.35)),
+          border: Border.all(color: danger.withValues(alpha: 0.3)),
         ),
         padding: const EdgeInsets.fromLTRB(16, 10, 8, 8),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -217,7 +206,7 @@ class _AlertsPanel extends StatelessWidget {
             ListTile(
               dense: true,
               contentPadding: EdgeInsets.zero,
-              leading: Icon(Icons.sports_esports_rounded, color: danger),
+              leading: Icon(Icons.sports_esports_rounded, color: danger, size: 20),
               title: Text('${a.device} — ${a.message}'),
               subtitle: Text(TimeOfDay.fromDateTime(a.at).format(context)),
               trailing: IconButton(
@@ -248,16 +237,9 @@ class _SeatMap extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(top: 8, bottom: 12),
           child: Row(children: [
-            Container(
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(color: context.cs.primary.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(Radii.sm)),
-              child: Icon(Icons.meeting_room_rounded, size: 18, color: context.cs.primary),
-            ),
-            const SizedBox(width: 10),
             Text(e.key, style: context.tt.titleMedium),
             const SizedBox(width: 10),
-            Text('${e.value.where((d) => d['online'] == true).length}/${e.value.length} online',
-                style: TextStyle(color: context.cs.onSurfaceVariant, fontSize: 13)),
+            AppBadge('${e.value.where((d) => d['online'] == true).length}/${e.value.length} online', tone: BadgeTone.neutral),
           ]),
         ),
         _labGrid(context, e.value),
@@ -300,7 +282,7 @@ class _SeatMap extends StatelessWidget {
               width: 40,
               child: Padding(
                 padding: const EdgeInsets.only(top: 62),
-                child: Text('R$r', style: TextStyle(fontWeight: FontWeight.w700, color: context.cs.outline)),
+                child: Text('R$r', style: context.mono(size: 12, color: context.cs.outline)),
               ),
             ),
             for (var s = 1; s <= maxCol; s++)
@@ -329,13 +311,12 @@ class _SeatMap extends StatelessWidget {
               Container(
                 margin: const EdgeInsets.only(left: 40, bottom: 12),
                 width: maxCol * (tileW + 12) - 12,
-                height: 26,
+                height: 24,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: context.cs.surfaceContainerHighest.withValues(alpha: 0.6),
-                  borderRadius: BorderRadius.circular(13),
+                  border: Border(bottom: BorderSide(color: context.line, width: 2)),
                 ),
-                child: Text('FRONT OF ROOM', style: TextStyle(fontSize: 10.5, letterSpacing: 2, fontWeight: FontWeight.w700, color: context.cs.outline)),
+                child: Text('Front of room', style: context.tt.bodySmall),
               ),
               ...rows,
             ]),
@@ -364,14 +345,14 @@ class _EmptySeat extends StatelessWidget {
         height: 188,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(Radii.lg),
-          color: context.cs.surfaceContainerLow,
-          border: Border.all(color: context.cs.outlineVariant.withValues(alpha: 0.7)),
+          color: Colors.transparent,
+          border: Border.all(color: context.line),
         ),
         alignment: Alignment.center,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.chair_outlined, color: context.cs.outline.withValues(alpha: 0.5)),
+          Icon(Icons.chair_outlined, size: 20, color: context.cs.outline.withValues(alpha: 0.5)),
           const SizedBox(height: 6),
-          Text('R$r · S$s', style: TextStyle(fontSize: 12, color: context.cs.outline.withValues(alpha: 0.7))),
+          Text('R$r-S$s', style: context.mono(size: 11.5, color: context.cs.outline.withValues(alpha: 0.7))),
         ]),
       );
 }
@@ -456,7 +437,7 @@ class _DeviceTileState extends State<DeviceTile> with SingleTickerProviderStateM
                         builder: (_, img, _) => AnimatedSwitcher(
                           duration: kMed,
                           child: img == null
-                              ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero)
+                              ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true)
                               : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
                         ),
                       )
@@ -487,10 +468,10 @@ class _DeviceTileState extends State<DeviceTile> with SingleTickerProviderStateM
                         top: 8,
                         child: Container(
                           padding: const EdgeInsets.fromLTRB(2, 1, 8, 1),
-                          decoration: BoxDecoration(color: p.accent.withValues(alpha: 0.92), borderRadius: BorderRadius.circular(20)),
-                          child: const Row(mainAxisSize: MainAxisSize.min, children: [
-                            PulseDot(color: Colors.white, size: 6),
-                            Text('LIVE', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w800, letterSpacing: 0.8)),
+                          decoration: BoxDecoration(color: const Color(0xFF111113).withValues(alpha: 0.85), borderRadius: BorderRadius.circular(Radii.sm)),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            PulseDot(color: AppPalette.dark.accent, size: 6),
+                            const Text('Live', style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w600)),
                           ]),
                         ),
                       ),
@@ -530,22 +511,22 @@ class _DeviceTileState extends State<DeviceTile> with SingleTickerProviderStateM
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Row(children: [
-                      Expanded(child: Text(deviceLabel(d), style: const TextStyle(fontWeight: FontWeight.w700), overflow: TextOverflow.ellipsis)),
+                      Expanded(child: Text(deviceLabel(d), style: context.tt.titleSmall, overflow: TextOverflow.ellipsis)),
                       StatusDot(online, size: 9),
                     ]),
                     Text(
                       online ? (d['foregroundApp'] ?? 'idle').toString() : 'Last seen ${fmtTime(d['lastSeen'])}',
-                      style: TextStyle(fontSize: 12, color: alert != null ? p.danger : cs.onSurfaceVariant),
+                      style: context.tt.bodySmall?.copyWith(color: alert != null ? p.danger : cs.onSurfaceVariant),
                       overflow: TextOverflow.ellipsis,
                     ),
                     if (online) ...[
                       const SizedBox(height: 8),
                       Row(children: [
-                        Text('CPU', style: TextStyle(fontSize: 10.5, color: cs.outline, fontWeight: FontWeight.w700)),
+                        Text('CPU', style: context.tt.labelSmall?.copyWith(color: cs.outline)),
                         const SizedBox(width: 6),
                         Expanded(child: MiniBar(((d['cpu'] ?? 0) as num).toDouble() / 100, height: 5)),
                         const SizedBox(width: 12),
-                        Text('RAM', style: TextStyle(fontSize: 10.5, color: cs.outline, fontWeight: FontWeight.w700)),
+                        Text('RAM', style: context.tt.labelSmall?.copyWith(color: cs.outline)),
                         const SizedBox(width: 6),
                         Expanded(child: MiniBar(_ram(d), height: 5)),
                       ]),
@@ -577,8 +558,8 @@ class _DeviceRow extends StatelessWidget {
     final alert = d['alert'] as String?;
     final cs = context.cs;
     return Card(
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(Radii.lg),
         onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: d['id'] as int))),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -587,10 +568,10 @@ class _DeviceRow extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(deviceLabel(d), style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text(deviceLabel(d), style: context.tt.titleSmall),
                 const SizedBox(height: 2),
                 Text('${d['lab'] ?? ''} · ${d['ip'] ?? '-'} · ${online ? (d['foregroundApp'] ?? 'idle') : 'offline'}',
-                    style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant), overflow: TextOverflow.ellipsis),
+                    style: context.tt.bodySmall, overflow: TextOverflow.ellipsis),
                 if (alert != null) Text(alert, style: TextStyle(fontSize: 12.5, color: context.pal.danger, fontWeight: FontWeight.w600)),
               ]),
             ),
@@ -598,7 +579,7 @@ class _DeviceRow extends StatelessWidget {
               SizedBox(
                 width: 84,
                 child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  Text('CPU ${(d['cpu'] ?? 0).toStringAsFixed(0)}%', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  Text('CPU ${(d['cpu'] ?? 0).toStringAsFixed(0)}%', style: context.mono(size: 12)),
                   const SizedBox(height: 4),
                   MiniBar(((d['cpu'] ?? 0) as num).toDouble() / 100, height: 5),
                 ]),
@@ -617,69 +598,64 @@ Future<void> showPairingDialog(BuildContext context, String? lab) async {
   final labCtl = TextEditingController(text: lab ?? 'Lab 1');
   final rowCtl = TextEditingController();
   final colCtl = TextEditingController();
-  await showDialog(
-    context: context,
-    builder: (c) {
-      Map<String, dynamic>? code;
-      return StatefulBuilder(builder: (c, setState) {
-        return AlertDialog(
-          title: const Text('Add a device'),
-          content: SizedBox(
-            width: 420,
-            child: code == null
-                ? Column(mainAxisSize: MainAxisSize.min, children: [
-                    TextField(controller: labCtl, decoration: const InputDecoration(labelText: 'Lab / room')),
-                    const SizedBox(height: 10),
-                    Row(children: [
-                      Expanded(child: TextField(controller: rowCtl, keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(labelText: 'Row (optional)'))),
-                      const SizedBox(width: 10),
-                      Expanded(child: TextField(controller: colCtl, keyboardType: TextInputType.number,
-                          decoration: const InputDecoration(labelText: 'Seat (optional)'))),
-                    ]),
-                  ])
-                : Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    const Text('Enter this code in the URDMS agent on the PC (valid 10 minutes, single use):'),
-                    const SizedBox(height: 16),
-                    Container(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      decoration: BoxDecoration(color: c.cs.primaryContainer, borderRadius: BorderRadius.circular(Radii.lg)),
-                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                        SelectableText(code!['code'].toString(),
-                            style: Theme.of(c).textTheme.displaySmall?.copyWith(letterSpacing: 8, fontWeight: FontWeight.w800, color: c.cs.onPrimaryContainer)),
-                        IconButton(
-                          tooltip: 'Copy',
-                          icon: const Icon(Icons.copy_rounded),
-                          onPressed: () {
-                            Clipboard.setData(ClipboardData(text: code!['code'].toString()));
-                            toast(c, 'Code copied');
-                          },
-                        ),
-                      ]),
-                    ),
-                    const SizedBox(height: 16),
-                    Text('Server address for the agent: ${Api.I.baseUrl}'),
-                    const SizedBox(height: 8),
-                    const Text('Or deploy silently:  urdms-agent --pair <server> <code>', style: TextStyle(fontFamily: 'monospace', fontSize: 12)),
-                  ]),
+  Map<String, dynamic>? code;
+  await showAppDialog<void>(
+    context,
+    title: 'Add a device',
+    description: 'Generate a one-time code, then enter it in the URDMS agent on the PC.',
+    body: StatefulBuilder(builder: (c, setState) {
+      if (code == null) {
+        return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          AppField('Lab / room', controller: labCtl),
+          const SizedBox(height: 12),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: AppField('Row (optional)', controller: rowCtl, keyboardType: TextInputType.number)),
+            const SizedBox(width: 12),
+            Expanded(child: AppField('Seat (optional)', controller: colCtl, keyboardType: TextInputType.number)),
+          ]),
+          const SizedBox(height: 20),
+          Align(
+            alignment: Alignment.centerRight,
+            child: AppButton('Generate code', onPressed: () async {
+              final r = await guard(c, () => Api.I.post('/api/pairing-codes', {
+                    'lab': labCtl.text.trim(),
+                    'seatRow': int.tryParse(rowCtl.text),
+                    'seatCol': int.tryParse(colCtl.text),
+                  }));
+              if (r != null) setState(() => code = Map<String, dynamic>.from(r));
+            }),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c), child: Text(code == null ? 'Cancel' : 'Done')),
-            if (code == null)
-              FilledButton(
-                onPressed: () async {
-                  final r = await guard(c, () => Api.I.post('/api/pairing-codes', {
-                        'lab': labCtl.text.trim(),
-                        'seatRow': int.tryParse(rowCtl.text),
-                        'seatCol': int.tryParse(colCtl.text),
-                      }));
-                  if (r != null) setState(() => code = Map<String, dynamic>.from(r));
-                },
-                child: const Text('Generate code'),
-              ),
-          ],
-        );
-      });
-    },
+        ]);
+      }
+      return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('Valid for 10 minutes, single use.', style: c.tt.bodySmall),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+          decoration: BoxDecoration(color: c.cs.surfaceContainer, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: c.line)),
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            SelectableText(code!['code'].toString(), style: c.mono(size: 30, weight: FontWeight.w500).copyWith(letterSpacing: 6)),
+            IconButton(
+              tooltip: 'Copy',
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: code!['code'].toString()));
+                toast(c, 'Code copied');
+              },
+            ),
+          ]),
+        ),
+        const SizedBox(height: 16),
+        Text('Server address for the agent', style: c.tt.labelMedium),
+        const SizedBox(height: 4),
+        SelectableText(Api.I.baseUrl, style: c.mono()),
+        const SizedBox(height: 12),
+        Text('Silent install', style: c.tt.labelMedium),
+        const SizedBox(height: 4),
+        SelectableText('urdms-agent --pair <server> <code>', style: c.mono(size: 12)),
+        const SizedBox(height: 20),
+        Align(alignment: Alignment.centerRight, child: AppButton('Done', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c))),
+      ]);
+    }),
   );
 }

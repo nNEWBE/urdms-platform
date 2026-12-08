@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/live.dart';
 import 'remote_page.dart';
+import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -102,33 +103,30 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
         final wide = MediaQuery.sizeOf(context).width >= 900;
         final info = _InfoPanel(d: d);
         final actions = Wrap(spacing: 8, runSpacing: 8, children: [
-          FilledButton.icon(
-            onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false))) : null,
-            icon: const Icon(Icons.visibility_rounded),
-            label: const Text('View screen'),
-          ),
+          AppButton('View screen',
+              icon: Icons.visibility_rounded,
+              onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false))) : null),
           if (Api.I.isOperator)
-            FilledButton.tonalIcon(
-              onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: true))) : null,
-              icon: const Icon(Icons.mouse),
-              label: const Text('Remote control'),
-            ),
+            AppButton('Remote control',
+                icon: Icons.mouse,
+                variant: BtnVariant.secondary,
+                onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: true))) : null),
           if (Api.I.isOperator) ...[
-            OutlinedButton.icon(onPressed: online ? () => _cmd('lock') : null, icon: const Icon(Icons.lock), label: const Text('Lock')),
-            OutlinedButton.icon(onPressed: online ? _message : null, icon: const Icon(Icons.message), label: const Text('Message')),
+            AppButton('Lock', icon: Icons.lock_outline, variant: BtnVariant.outline, onPressed: online ? () => _cmd('lock') : null),
+            AppButton('Message', icon: Icons.chat_bubble_outline, variant: BtnVariant.outline, onPressed: online ? _message : null),
           ],
           if (Api.I.isAdmin) ...[
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(foregroundColor: context.pal.danger, side: BorderSide(color: context.pal.danger.withValues(alpha: 0.5))),
-              onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)} in 30 seconds? Unsaved work will be lost.', danger: true) : null,
-              icon: const Icon(Icons.restart_alt_rounded), label: const Text('Restart')),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(foregroundColor: context.pal.danger, side: BorderSide(color: context.pal.danger.withValues(alpha: 0.5))),
-              onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null,
-              icon: const Icon(Icons.power_settings_new_rounded), label: const Text('Shut down')),
+            AppButton('Restart',
+                icon: Icons.restart_alt_rounded,
+                variant: BtnVariant.outline,
+                onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)} in 30 seconds? Unsaved work will be lost.', danger: true) : null),
+            AppButton('Shut down',
+                icon: Icons.power_settings_new_rounded,
+                variant: BtnVariant.destructive,
+                onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
           ],
           if (Api.I.isOperator)
-            OutlinedButton.icon(onPressed: online ? () => _cmd('cancel_shutdown') : null, icon: const Icon(Icons.cancel_schedule_send), label: const Text('Cancel shutdown')),
+            AppButton('Cancel shutdown', icon: Icons.cancel_schedule_send, variant: BtnVariant.ghost, onPressed: online ? () => _cmd('cancel_shutdown') : null),
         ]);
 
         return Scaffold(
@@ -156,10 +154,10 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
                 ),
               ),
               SliverToBoxAdapter(
-                child: TabBar(controller: _tabs, tabs: const [
-                  Tab(icon: Icon(Icons.apps), text: 'Installed apps'),
-                  Tab(icon: Icon(Icons.memory), text: 'Processes'),
-                  Tab(icon: Icon(Icons.history), text: 'Commands'),
+                child: TabBar(controller: _tabs, isScrollable: true, tabAlignment: TabAlignment.start, tabs: const [
+                  Tab(text: 'Installed apps'),
+                  Tab(text: 'Processes'),
+                  Tab(text: 'Commands'),
                 ]),
               ),
             ],
@@ -197,7 +195,7 @@ class _Thumb extends StatelessWidget {
                     builder: (_, img, _) => AnimatedSwitcher(
                       duration: kMed,
                       child: img == null
-                          ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero)
+                          ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true)
                           : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
                     ),
                   )
@@ -537,7 +535,7 @@ class _HistoryTabState extends State<_HistoryTab> {
                     Padding(
                       padding: const EdgeInsets.all(12),
                       child: SelectableText(out.length > 4000 ? '${out.substring(0, 4000)}…' : out,
-                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+                          style: context.mono(size: 12)),
                     ),
                 ],
               ));

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/live.dart';
+import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -53,25 +54,17 @@ class _CrudPageState extends State<_CrudPage> {
 
   Future<void> _add() async {
     final ctls = {for (final f in widget.fields) f.$1: TextEditingController()};
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: Text('Add to ${widget.title}'),
-        content: SizedBox(
-          width: 400,
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            for (final f in widget.fields)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: TextField(controller: ctls[f.$1], decoration: InputDecoration(labelText: f.$2)),
-              ),
-          ]),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Add')),
-        ],
-      ),
+    final ok = await showAppDialog<bool>(
+      context,
+      title: 'Add to ${widget.title}',
+      body: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        for (final f in widget.fields)
+          Padding(padding: const EdgeInsets.only(bottom: 12), child: AppField(f.$2, controller: ctls[f.$1])),
+      ]),
+      actions: [
+        Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c, false))),
+        Builder(builder: (c) => AppButton('Add', onPressed: () => Navigator.pop(c, true))),
+      ],
     );
     if (ok != true || !mounted) return;
     await guard(context, () => Api.I.post(widget.path, {for (final e in ctls.entries) e.key: e.value.text.trim()}), success: 'Added');
@@ -98,25 +91,18 @@ class _CrudPageState extends State<_CrudPage> {
           return ListView(padding: pagePadding(context), children: [
             PageHeader(widget.title, subtitle: widget.help),
             if (l.isEmpty) const EmptyState(Icons.inbox_rounded, 'Nothing here yet.'),
-            for (var n = 0; n < l.length; n++)
-              FadeSlideIn(
-                delay: FadeSlideIn.stagger(n, stepMs: 30),
-                child: Card(
-                  child: ListTile(
-                    leading: Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(color: context.cs.primary.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(Radii.sm)),
-                      child: Icon(widget.iconOf?.call(l[n]) ?? widget.icon, color: context.cs.primary, size: 20),
-                    ),
-                    title: Text(widget.titleOf(l[n]), style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text(widget.subtitleOf(l[n]), maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (l.isNotEmpty)
+              RowGroup(children: [
+                for (var n = 0; n < l.length; n++)
+                  AppRow(
+                    leading: IconTile(widget.iconOf?.call(l[n]) ?? widget.icon, size: 36),
+                    title: widget.titleOf(l[n]),
+                    subtitle: widget.subtitleOf(l[n]),
                     trailing: widget.canEdit
-                        ? IconButton(icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger), onPressed: () => _delete(l[n]))
+                        ? IconButton(tooltip: 'Remove', icon: Icon(Icons.delete_outline_rounded, color: context.cs.onSurfaceVariant), onPressed: () => _delete(l[n]))
                         : null,
                   ),
-                ),
-              ),
+              ]),
             const SizedBox(height: 80),
           ]);
         },
@@ -183,36 +169,34 @@ class _UsersPageState extends State<UsersPage> {
   Future<void> _add() async {
     final u = TextEditingController(), p = TextEditingController();
     String role = 'OPERATOR';
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, set) => AlertDialog(
-          title: const Text('Add user'),
-          content: SizedBox(
-            width: 380,
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              TextField(controller: u, decoration: const InputDecoration(labelText: 'Username (min 3)')),
-              const SizedBox(height: 10),
-              TextField(controller: p, obscureText: true, decoration: const InputDecoration(labelText: 'Password (min 8)')),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: role,
-                decoration: const InputDecoration(labelText: 'Role'),
-                items: const [
-                  DropdownMenuItem(value: 'ADMIN', child: Text('Admin — everything')),
-                  DropdownMenuItem(value: 'OPERATOR', child: Text('Operator / Teacher — view, control, lock, message')),
-                  DropdownMenuItem(value: 'VIEWER', child: Text('Viewer — watch only')),
-                ],
-                onChanged: (v) => set(() => role = v!),
-              ),
-            ]),
+    final ok = await showAppDialog<bool>(
+      context,
+      title: 'Add user',
+      description: 'They sign in with these details and can change the password later.',
+      body: StatefulBuilder(
+        builder: (c, set) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          AppField('Username', controller: u, hint: 'At least 3 characters'),
+          const SizedBox(height: 12),
+          AppField('Password', controller: p, obscure: true, hint: 'At least 8 characters'),
+          const SizedBox(height: 12),
+          Text('Role', style: c.tt.labelMedium),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<String>(
+            initialValue: role,
+            isExpanded: true,
+            items: const [
+              DropdownMenuItem(value: 'ADMIN', child: Text('Admin: everything')),
+              DropdownMenuItem(value: 'OPERATOR', child: Text('Operator: view, control, lock, message')),
+              DropdownMenuItem(value: 'VIEWER', child: Text('Viewer: watch only')),
+            ],
+            onChanged: (v) => set(() => role = v!),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Create')),
-          ],
-        ),
+        ]),
       ),
+      actions: [
+        Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c, false))),
+        Builder(builder: (c) => AppButton('Create user', onPressed: () => Navigator.pop(c, true))),
+      ],
     );
     if (ok != true || !mounted) return;
     await guard(context, () => Api.I.post('/api/users', {'username': u.text.trim(), 'password': p.text, 'role': role}), success: 'User created');
@@ -230,29 +214,36 @@ class _UsersPageState extends State<UsersPage> {
           if (!s.hasData) return const Center(child: CircularProgressIndicator());
           return ListView(padding: pagePadding(context), children: [
             const PageHeader('Users & roles', subtitle: 'Admins manage everything, operators control devices, viewers watch.'),
-            for (final u in s.data as List)
-              Card(
-                child: ListTile(
-                  leading: CircleAvatar(
-                    backgroundColor: context.cs.primary.withValues(alpha: 0.14),
-                    foregroundColor: context.cs.primary,
-                    child: Text(u['username'].toString().characters.first.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w800)),
+            RowGroup(children: [
+              for (final u in s.data as List)
+                AppRow(
+                  leading: Container(
+                    width: 36,
+                    height: 36,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(color: context.cs.surfaceContainer, borderRadius: BorderRadius.circular(Radii.md), border: Border.all(color: context.line)),
+                    child: Text(u['username'].toString().characters.first.toUpperCase(), style: context.tt.titleSmall),
                   ),
-                  title: Text(u['username'], style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('${u['role']} · created ${fmtTime(u['createdAt'])}'),
-                  trailing: u['username'] == Api.I.username
-                      ? const Text('you')
-                      : IconButton(
-                          icon: const Icon(Icons.delete_outline),
-                          onPressed: () async {
-                            if (!await confirm(context, 'Delete user', 'Delete ${u['username']}?', danger: true)) return;
-                            if (!context.mounted) return;
-                            await guard(context, () => Api.I.delete('/api/users/${u['id']}'));
-                            setState(() => _f = Api.I.get('/api/users'));
-                          },
-                        ),
+                  title: u['username'],
+                  subtitle: 'Created ${fmtTime(u['createdAt'])}',
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    AppBadge('${u['role']}'[0] + '${u['role']}'.substring(1).toLowerCase(), tone: u['role'] == 'ADMIN' ? BadgeTone.accent : BadgeTone.neutral),
+                    if (u['username'] == Api.I.username)
+                      const Padding(padding: EdgeInsets.only(left: 8), child: AppBadge('You'))
+                    else
+                      IconButton(
+                        tooltip: 'Delete user',
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () async {
+                          if (!await confirm(context, 'Delete user', 'Delete ${u['username']}?', danger: true)) return;
+                          if (!context.mounted) return;
+                          await guard(context, () => Api.I.delete('/api/users/${u['id']}'));
+                          setState(() => _f = Api.I.get('/api/users'));
+                        },
+                      ),
+                  ]),
                 ),
-              ),
+            ]),
           ]);
         },
       ),
@@ -294,7 +285,7 @@ class _AuditPageState extends State<AuditPage> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                IconButton.filledTonal(
+                IconButton.outlined(
                   tooltip: 'Refresh',
                   icon: const Icon(Icons.refresh_rounded),
                   onPressed: () => setState(() => _f = Api.I.get('/api/audit')),
@@ -304,22 +295,21 @@ class _AuditPageState extends State<AuditPage> {
             ]),
           ),
           Expanded(
-            child: ListView.builder(
+            child: ListView(
               padding: EdgeInsets.fromLTRB(pagePadding(context).left, 0, pagePadding(context).right, 24),
-              itemCount: l.length,
-              itemBuilder: (_, i) {
-                final e = l[i];
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  child: ListTile(
-                    dense: true,
-                    leading: Icon(Icons.history_rounded, color: context.cs.outline),
-                    title: Text('${e['action']} · ${e['target'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text('${e['actor']} · ${fmtTime(e['at'])}${e['details'] != null ? '\n${e['details']}' : ''}'),
-                    isThreeLine: e['details'] != null,
-                  ),
-                );
-              },
+              children: [
+                if (l.isEmpty)
+                  const EmptyState(Icons.history_rounded, 'No matching entries.')
+                else
+                  RowGroup(children: [
+                    for (final e in l)
+                      AppRow(
+                        title: '${e['action']}${e['target'] != null ? '  ${e['target']}' : ''}',
+                        subtitle: '${e['actor']}${e['details'] != null ? ' - ${e['details']}' : ''}',
+                        trailing: Text(fmtTime(e['at']), style: context.mono(size: 11.5, color: context.cs.onSurfaceVariant)),
+                      ),
+                  ]),
+              ],
             ),
           ),
         ]);
@@ -372,59 +362,44 @@ class _ReportsPageState extends State<ReportsPage> {
               ]);
             }),
             const SizedBox(height: 24),
-            Card(
-              margin: EdgeInsets.zero,
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Apps in use right now', style: context.tt.titleMedium),
-                  const SizedBox(height: 12),
-                  if (sortedApps.isEmpty) Text('No online devices.', style: TextStyle(color: context.cs.onSurfaceVariant)),
-                  for (final e in sortedApps)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 5),
-                      child: Row(children: [
-                        SizedBox(width: 180, child: Text(e.key, overflow: TextOverflow.ellipsis)),
-                        Expanded(child: _GrowBar(value: (e.value as num).toDouble() / maxApp)),
-                        SizedBox(width: 60, child: Text('${e.value} PC', textAlign: TextAlign.end, style: const TextStyle(fontWeight: FontWeight.w600))),
-                      ]),
-                    ),
-                ]),
-              ),
+            AppCard(
+              title: 'Apps in use right now',
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (sortedApps.isEmpty) Text('No online devices.', style: context.tt.bodySmall),
+                for (final e in sortedApps)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(children: [
+                      SizedBox(width: 150, child: Text(e.key, overflow: TextOverflow.ellipsis, style: context.mono(size: 12.5))),
+                      Expanded(child: _GrowBar(value: (e.value as num).toDouble() / maxApp)),
+                      SizedBox(width: 56, child: Text('${e.value} PC', textAlign: TextAlign.end, style: context.tt.labelMedium)),
+                    ]),
+                  ),
+              ]),
             ),
-            const SizedBox(height: 16),
-            Card(
-              margin: EdgeInsets.zero,
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Software requests by status', style: context.tt.titleMedium),
-                  const SizedBox(height: 12),
-                  Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    for (final e in req.entries)
-                      Row(mainAxisSize: MainAxisSize.min, children: [
-                        StatusChip(e.key),
-                        const SizedBox(width: 6),
-                        Text('${e.value}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                      ]),
-                    if (req.isEmpty) Text('No requests yet.', style: TextStyle(color: context.cs.onSurfaceVariant)),
+            const SizedBox(height: 12),
+            AppCard(
+              title: 'Software requests by status',
+              child: Wrap(spacing: 16, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                for (final e in req.entries)
+                  Row(mainAxisSize: MainAxisSize.min, children: [
+                    StatusChip(e.key),
+                    const SizedBox(width: 8),
+                    Text('${e.value}', style: context.mono(size: 14, weight: FontWeight.w500)),
                   ]),
-                ]),
-              ),
+                if (req.isEmpty) Text('No requests yet.', style: context.tt.bodySmall),
+              ]),
             ),
             const SizedBox(height: 16),
-            Text('Devices', style: context.tt.titleMedium),
-            const SizedBox(height: 8),
-            for (final d in Live.I.sortedDevices)
-              Card(
-                margin: const EdgeInsets.only(bottom: 6),
-                child: ListTile(
-                  dense: true,
-                  title: Text(deviceLabel(d), style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('${d['lab']} · ${d['ip'] ?? '-'} · last seen ${fmtTime(d['lastSeen'])}'),
+            const SectionTitle('Devices'),
+            RowGroup(children: [
+              for (final d in Live.I.sortedDevices)
+                AppRow(
+                  title: deviceLabel(d),
+                  subtitle: '${d['lab']} - ${d['ip'] ?? '-'} - last seen ${fmtTime(d['lastSeen'])}',
                   trailing: StatusDot(d['online'] == true),
                 ),
-              ),
+            ]),
           ]);
         },
       ),
@@ -439,12 +414,12 @@ class _GrowBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ClipRRect(
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(4),
         child: TweenAnimationBuilder<double>(
           tween: Tween(begin: 0, end: value.clamp(0.0, 1.0)),
           duration: kSlow,
           curve: kEase,
-          builder: (_, v, _) => LinearProgressIndicator(value: v, minHeight: 12, color: context.cs.primary, backgroundColor: context.cs.outlineVariant),
+          builder: (_, v, _) => LinearProgressIndicator(value: v, minHeight: 8, color: context.cs.onSurface, backgroundColor: context.cs.outlineVariant),
         ),
       );
 }
@@ -484,6 +459,26 @@ class ServerPage extends StatefulWidget {
 }
 
 class _ServerPageState extends State<ServerPage> {
+
+  Widget _metric(String label, num used, num total, String unit) {
+    final frac = total <= 0 ? 0.0 : (used / total).clamp(0.0, 1.0).toDouble();
+    final dp = unit == 'GB' || unit == 'cores' ? 1 : 0;
+    return AppCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text(label, style: context.tt.bodySmall)),
+          Text('${(frac * 100).round()}%', style: context.mono(size: 12.5, color: frac > 0.9 ? context.pal.danger : context.cs.onSurfaceVariant)),
+        ]),
+        const SizedBox(height: 8),
+        Text('${used.toStringAsFixed(dp)} / ${total.toStringAsFixed(dp)} $unit', style: context.tt.headlineSmall),
+        const SizedBox(height: 12),
+        MiniBar(frac, height: 6),
+        const SizedBox(height: 8),
+        Text('${(total - used).toStringAsFixed(dp)} $unit remaining', style: context.tt.bodySmall),
+      ]),
+    );
+  }
+
   Map? _d;
   Object? _err;
   Timer? _t;
@@ -510,20 +505,6 @@ class _ServerPageState extends State<ServerPage> {
     }
   }
 
-  Widget _bar(String label, num used, num total, String unit) {
-    final frac = total <= 0 ? 0.0 : (used / total).clamp(0.0, 1.0).toDouble();
-    final color = frac > 0.9 ? Colors.red : frac > 0.75 ? Colors.orange : Colors.green;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('$label: ${used.toStringAsFixed(unit == 'GB' ? 1 : 0)} / ${total.toStringAsFixed(unit == 'GB' ? 1 : 0)} $unit used, '
-            '${(total - used).toStringAsFixed(unit == 'GB' ? 1 : 0)} $unit remaining (${(frac * 100).round()}%)'),
-        const SizedBox(height: 4),
-        LinearProgressIndicator(value: frac, minHeight: 14, color: color, borderRadius: BorderRadius.circular(6)),
-      ]),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_err != null && _d == null) return ListView(children: [EmptyState(Icons.error_outline, '$_err')]);
@@ -532,16 +513,20 @@ class _ServerPageState extends State<ServerPage> {
     final cores = (d['cores'] as num).toInt();
     final load = (d['load1'] as num?)?.toDouble();
     final up = (d['uptimeSeconds'] as num).toInt();
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      Text('Server resources', style: Theme.of(context).textTheme.headlineSmall),
-      const SizedBox(height: 4),
-      Text('${d['os']} · $cores CPU cores · up ${up ~/ 86400}d ${(up % 86400) ~/ 3600}h ${(up % 3600) ~/ 60}m · refreshes every 5 s'),
-      const SizedBox(height: 12),
-      _bar('CPU load (1 min)', load ?? 0, cores, 'cores'),
-      _bar('Memory', d['memUsedMb'] as num, d['memTotalMb'] as num, 'MB'),
-      if ((d['swapTotalMb'] as num) > 0) _bar('Swap', d['swapUsedMb'] as num, d['swapTotalMb'] as num, 'MB'),
-      _bar('Disk', (d['diskTotalGb'] as num) - (d['diskFreeGb'] as num), d['diskTotalGb'] as num, 'GB'),
-      _bar('URDMS server heap', d['jvmHeapUsedMb'] as num, d['jvmHeapMaxMb'] as num, 'MB'),
+    return ListView(padding: pagePadding(context), children: [
+      PageHeader('Server', subtitle: '${d['os']}, $cores CPU cores, up ${up ~/ 86400}d ${(up % 86400) ~/ 3600}h ${(up % 3600) ~/ 60}m. Refreshes every 5 s.'),
+      LayoutBuilder(builder: (context, c) {
+        final cols = c.maxWidth > 900 ? 2 : 1;
+        final w = (c.maxWidth - (cols - 1) * 12) / cols;
+        final cards = [
+          _metric('CPU load (1 min)', load ?? 0, cores, 'cores'),
+          _metric('Memory', d['memUsedMb'] as num, d['memTotalMb'] as num, 'MB'),
+          if ((d['swapTotalMb'] as num) > 0) _metric('Swap', d['swapUsedMb'] as num, d['swapTotalMb'] as num, 'MB'),
+          _metric('Disk', (d['diskTotalGb'] as num) - (d['diskFreeGb'] as num), d['diskTotalGb'] as num, 'GB'),
+          _metric('URDMS server heap', d['jvmHeapUsedMb'] as num, d['jvmHeapMaxMb'] as num, 'MB'),
+        ];
+        return Wrap(spacing: 12, runSpacing: 12, children: [for (final w2 in cards) SizedBox(width: w, child: w2)]);
+      }),
     ]);
   }
 }

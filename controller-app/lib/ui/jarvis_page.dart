@@ -372,7 +372,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
         child: Row(children: [
-          Icon(Icons.graphic_eq, color: cs.primary),
+          Icon(Icons.graphic_eq, color: context.pal.accent),
           const SizedBox(width: 8),
           Text('JARVIS', style: context.tt.titleLarge),
           const SizedBox(width: 10),
@@ -423,7 +423,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
                     t: _anim.value,
                     mode: _mode,
                     level: _level,
-                    base: cs.primary,
+                    base: context.pal.accent,
                     accent: context.pal.accent,
                     hot: context.pal.danger,
                   ),
@@ -449,7 +449,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
                 textAlign: TextAlign.center,
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 18, fontStyle: FontStyle.italic, color: context.cs.primary),
+                style: TextStyle(fontSize: 18, fontStyle: FontStyle.italic, color: context.pal.accent),
               ),
             ),
           ),
@@ -485,7 +485,7 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(color: context.pal.subtle, borderRadius: BorderRadius.circular(Radii.sm)),
               child: Row(children: [
-                const Expanded(child: SelectableText(_startCmd, style: TextStyle(fontFamily: 'monospace'))),
+                Expanded(child: SelectableText(_startCmd, style: context.mono())),
                 IconButton(
                   tooltip: 'Copy',
                   icon: const Icon(Icons.copy, size: 18),
@@ -546,8 +546,8 @@ class _JarvisPageState extends State<JarvisPage> with SingleTickerProviderStateM
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Column(crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start, children: [
-                Text(mine ? 'YOU' : (sys ? 'NOTICE' : 'JARVIS'),
-                    style: TextStyle(fontSize: 10, letterSpacing: 1.2, color: sys ? context.pal.warning : cs.onSurfaceVariant)),
+                Text(mine ? 'You' : (sys ? 'Notice' : 'JARVIS'),
+                    style: context.tt.labelSmall?.copyWith(color: sys ? context.pal.warning : cs.onSurfaceVariant)),
                 const SizedBox(height: 2),
                 SelectableText(
                   m.text,
