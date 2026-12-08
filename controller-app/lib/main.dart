@@ -5,6 +5,7 @@ import 'core/api.dart';
 import 'core/live.dart';
 import 'ui/login_page.dart';
 import 'ui/shell.dart';
+import 'ui/splash.dart';
 import 'ui/theme.dart';
 
 final themeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
@@ -38,7 +39,7 @@ class UrdmsApp extends StatelessWidget {
         darkTheme: buildTheme(Brightness.dark),
         themeAnimationDuration: kMed,
         themeAnimationCurve: kEase,
-        home: ListenableBuilder(
+        home: SplashGate(child: ListenableBuilder(
           listenable: Api.I,
           builder: (_, _) {
             if (Api.I.loggedIn) {
@@ -48,7 +49,7 @@ class UrdmsApp extends StatelessWidget {
             Live.I.disconnect();
             return const LoginPage();
           },
-        ),
+        )),
       ),
     );
   }
