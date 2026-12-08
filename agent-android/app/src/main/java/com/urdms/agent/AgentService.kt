@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit
 class AgentService : Service() {
     companion object {
         const val ACTION_PROJECTION_RESULT = "com.urdms.agent.PROJECTION_RESULT"
+        const val ACTION_REVOKE_CAPTURE = "com.urdms.agent.REVOKE_CAPTURE"
         private const val TAG = "URDMS"
         private const val CH_AGENT = "agent"
         private const val CH_SESSION = "session"
@@ -51,6 +52,7 @@ class AgentService : Service() {
     private var stopped = false
     private val pendingSessions = mutableMapOf<String, JSONObject>()
     private var session: RtcSession? = null
+    private var host: CaptureHost? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,21 +70,24 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PROJECTION_RESULT) onProjectionResult(intent)
+        if (intent?.action == ACTION_REVOKE_CAPTURE) { session?.close(true); releaseHost(); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false) }
         return START_STICKY
     }
 
     override fun onDestroy() {
         stopped = true
         session?.close(true)
+        releaseHost()
         ws?.close(1000, "stopped")
         super.onDestroy()
     }
 
-    private fun startFg(text: String, projecting: Boolean) {
+    private fun startFg(text: String, projectingNow: Boolean) {
+        val projecting = projectingNow || host != null
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CH_AGENT)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
-            .setContentTitle(if (projecting) "Your screen is being shared" else "URDMS agent")
+            .setContentTitle(if (session != null || projectingNow) "Your screen is being shared" else if (host != null) "Screen access approved" else "URDMS agent")
             .setContentText(text).setContentIntent(open).setOngoing(true).build()
         if (Build.VERSION.SDK_INT >= 29) {
             var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
@@ -161,7 +166,7 @@ class AgentService : Service() {
     private fun handle(m: JSONObject) {
         when (m.optString("type")) {
             "command" -> runCommand(m)
-            "session_start" -> askConsent(m)
+            "session_start" -> if (host != null) startSession(m.optString("sessionId"), m) else askConsent(m)
             "signal" -> {
                 val sid = m.optString("sessionId")
                 if (m.optString("kind") == "end" && pendingSessions.remove(sid) != null) {
@@ -241,18 +246,128 @@ class AgentService : Service() {
             return
         }
         startFg("Shared with ${req.optString("viewer")}", true)
+        releaseHost()
+        try {
+            host = CaptureHost(data)
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start screen capture", e)
+            send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", "Could not start screen capture: ${e.message ?: e}"))
+            startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
+            return
+        }
+        startSession(sid, req)
+    }
+
+    /** Starts a viewer session on the (already approved) screen capture. */
+    private fun startSession(sid: String, req: JSONObject) {
+        val h = host ?: return
+        startFg("Shared with ${req.optString("viewer")}", true)
+        replacing = true
         session?.close(true)
+        replacing = false
+        h.setActive(true)
         // A failure while building the WebRTC session must end the session, not crash the whole agent.
         session = try {
-            RtcSession(this, sid, req.optBoolean("control"), req.optJSONArray("iceServers") ?: JSONArray(), data) {
-                session = null
-                startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
-            }
+            RtcSession(this, sid, req.optBoolean("control"), req.optJSONArray("iceServers") ?: JSONArray(), h) { sessionEnded() }
         } catch (e: Exception) {
             Log.e(TAG, "Could not start session $sid", e)
             send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", "Could not start screen sharing: ${e.message ?: e}"))
-            startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
+            sessionEnded()
             null
+        }
+    }
+
+    private var replacing = false
+
+    private fun sessionEnded() {
+        session = null
+        if (replacing) return
+        host?.setActive(false)
+        // Unless the user chose to remember the approval, the next session asks again.
+        if (!Prefs.keepAccess(this)) releaseHost()
+        startFg(if (host != null) "Screen access approved, waiting for a viewer" else if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
+    }
+
+    /** Stops the screen capture (the user revoked access, or Android ended the projection). */
+    fun releaseHost() {
+        val h = host ?: return
+        host = null
+        h.release()
+    }
+
+    private fun screenPx(): Pair<Int, Int> {
+        val dm = android.util.DisplayMetrics()
+        val d = getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        @Suppress("DEPRECATION") d.getRealMetrics(dm)
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    /** Capture size: long side up to 2160 px (about native on most phones), even numbers, never upscaled. */
+    private fun captureSize(div: Int = 1): Pair<Int, Int> {
+        val (w, h) = screenPx()
+        val scale = minOf(1f, 2160f / maxOf(w, h).coerceAtLeast(1)) / div
+        return ((w * scale).toInt() and 1.inv()).coerceAtLeast(2) to ((h * scale).toInt() and 1.inv()).coerceAtLeast(2)
+    }
+
+    /**
+     * The screen capture itself. Android allows one virtual display per approval (Android 14+), so when the user
+     * opts in ("remember approval") the capture stays alive between viewer sessions at a tiny size and 1 fps,
+     * and nothing is sent anywhere until a viewer session attaches. Android keeps its own "screen is being captured"
+     * indicator visible the whole time.
+     */
+    inner class CaptureHost(projection: Intent) {
+        val egl: EglBase = EglBase.create()
+        val factory: PeerConnectionFactory
+        val capturer: ScreenCapturerAndroid
+        val track: VideoTrack
+        private var released = false
+        private var active = false
+        private var lastSize = 0 to 0
+
+        init {
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(this@AgentService).createInitializationOptions())
+            factory = PeerConnectionFactory.builder()
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+                .createPeerConnectionFactory()
+            capturer = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
+                override fun onStop() { main.post { session?.close(true); if (host === this@CaptureHost) releaseHost() } }
+            })
+            val source = factory.createVideoSource(true)
+            capturer.initialize(SurfaceTextureHelper.create("capture", egl.eglBaseContext), this@AgentService, source.capturerObserver)
+            lastSize = captureSize(6)
+            capturer.startCapture(lastSize.first, lastSize.second, 1)
+            track = factory.createVideoTrack("screen", source)
+            // Follow rotation while a viewer is attached.
+            main.postDelayed(object : Runnable {
+                override fun run() {
+                    if (released) return
+                    if (active) apply(captureSize(), 60)
+                    main.postDelayed(this, 700)
+                }
+            }, 700)
+        }
+
+        private fun apply(sz: Pair<Int, Int>, fps: Int) {
+            if (sz == lastSize) return
+            lastSize = sz
+            runCatching { capturer.changeCaptureFormat(sz.first, sz.second, fps) }
+        }
+
+        /** Full quality while a viewer is attached, tiny and 1 fps otherwise. */
+        fun setActive(on: Boolean) {
+            if (released) return
+            active = on
+            if (on) apply(captureSize(), 60) else apply(captureSize(6), 1)
+        }
+
+        fun release() {
+            if (released) return
+            released = true
+            runCatching { capturer.stopCapture() }
+            runCatching { capturer.dispose() }
+            runCatching { factory.dispose() }
+            runCatching { egl.release() }
         }
     }
 
@@ -260,27 +375,9 @@ class AgentService : Service() {
 
     inner class RtcSession(
         private val service: AgentService, val id: String, private val control: Boolean,
-        ice: JSONArray, projection: Intent, private val onClosed: () -> Unit,
+        ice: JSONArray, private val host: CaptureHost, private val onClosed: () -> Unit,
     ) {
-        private val egl = EglBase.create()
-        private val factory: PeerConnectionFactory
-        private val capturer: ScreenCapturerAndroid
         private val pc: PeerConnection
-        /** Real screen size in pixels right now (follows rotation). */
-        private fun screenPx(): Pair<Int, Int> {
-            val dm = android.util.DisplayMetrics()
-            val d = service.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)
-            @Suppress("DEPRECATION") d.getRealMetrics(dm)
-            return dm.widthPixels to dm.heightPixels
-        }
-
-        /** Capture size: long side up to 2160 px (about native on most phones) (sharp text), even numbers, never upscaled. */
-        private fun captureSize(): Pair<Int, Int> {
-            val (w, h) = screenPx()
-            val scale = minOf(1f, 2160f / maxOf(w, h).coerceAtLeast(1))
-            return ((w * scale).toInt() and 1.inv()).coerceAtLeast(2) to ((h * scale).toInt() and 1.inv()).coerceAtLeast(2)
-        }
-        private var lastSize = 0 to 0
         private var downX = 0f; private var downY = 0f; private var downAt = 0L
         private var lastX = 0f; private var lastY = 0f
         private var closed = false
@@ -288,28 +385,8 @@ class AgentService : Service() {
         private val pendingIce = mutableListOf<IceCandidate>()
 
         init {
-            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(service).createInitializationOptions())
-            factory = PeerConnectionFactory.builder()
-                .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
-                .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
-                .createPeerConnectionFactory()
-            capturer = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
-                override fun onStop() { main.post { close(true) } }
-            })
-            val source = factory.createVideoSource(true)
-            capturer.initialize(SurfaceTextureHelper.create("capture", egl.eglBaseContext), service, source.capturerObserver)
-            lastSize = captureSize()
-            capturer.startCapture(lastSize.first, lastSize.second, 60)
-            // Follow rotation: resize the virtual display when the screen turns between portrait and landscape.
-            main.postDelayed(object : Runnable {
-                override fun run() {
-                    if (closed) return
-                    val sz = captureSize()
-                    if (sz != lastSize) { lastSize = sz; runCatching { capturer.changeCaptureFormat(sz.first, sz.second, 60) } }
-                    main.postDelayed(this, 700)
-                }
-            }, 700)
-            val track = factory.createVideoTrack("screen", source)
+            val factory = host.factory
+            val track = host.track
 
             val servers = (0 until ice.length()).map { i ->
                 val s = ice.getJSONObject(i)
@@ -418,11 +495,7 @@ class AgentService : Service() {
             if (closed) return
             closed = true
             if (notify) signal("end", JSONObject())
-            runCatching { capturer.stopCapture() }
-            runCatching { capturer.dispose() }
             runCatching { pc.close() }
-            runCatching { factory.dispose() }
-            runCatching { egl.release() }
             Log.i(TAG, "session $id closed")
             onClosed()
         }

@@ -21,7 +21,7 @@ The server address must be reachable from the phone (LAN IP, Tailscale address o
 | Battery, charging, network (Wi-Fi/Mobile/...), phone vs tablet | yes | heartbeat fields `battery`, `charging`, `network`, `formFactor`; server passes them through to the console |
 | App in use / blocklist alerts | yes, with Accessibility on | package name is matched against the blocklist like a process name |
 | Live thumbnail in the grid | **no** | Android needs the user's consent for every screen capture, so there is no silent screenshot; cards show a device glyph |
-| View screen (WebRTC) | yes | the device user taps **Allow** on Android's capture prompt every session; persistent notification while shared |
+| View screen (WebRTC) | yes | the device user taps **Allow** on Android's capture prompt. With *Remember screen-share approval* on in the agent (default), the approval is kept while the agent runs, so later viewer sessions start without a prompt. Android's own capture indicator and a notification stay visible; *Stop screen access now* in the agent, or stopping it from Android's status bar, ends it and the next session asks again. Without the switch it asks every session |
 | Remote control | yes, with Accessibility on | tap, swipe, scroll, typing into the focused field, Back / Home / Recents / Notifications / Quick settings / Power menu / Lock in the key menu. Right-click = Back |
 | Lock | yes, with Accessibility on, Android 9+ | does not unlock; the user's PIN is still needed |
 | Message | yes | shown as a notification |

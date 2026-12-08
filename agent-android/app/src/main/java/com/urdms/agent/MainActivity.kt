@@ -28,6 +28,9 @@ object Prefs {
     fun deviceId(c: Context) = p(c).getLong("deviceId", 0)
     fun save(c: Context, server: String, token: String, id: Long) =
         p(c).edit().putString("server", server).putString("token", token).putLong("deviceId", id).apply()
+    /** Keep the approved screen capture between viewer sessions (so the user is asked once, not every time). */
+    fun keepAccess(c: Context) = p(c).getBoolean("keepAccess", true)
+    fun setKeepAccess(c: Context, v: Boolean) = p(c).edit().putBoolean("keepAccess", v).apply()
     fun clear(c: Context) = p(c).edit().clear().apply()
 }
 
@@ -53,13 +56,19 @@ class MainActivity : Activity() {
         val start = Button(this).apply { text = "Start agent" }
         val access = Button(this).apply { text = "Enable remote touch control (Accessibility)" }
         val unpair = Button(this).apply { text = "Unpair" }
+        val keep = android.widget.Switch(this).apply {
+            text = "Remember screen-share approval while the agent runs"
+            isChecked = Prefs.keepAccess(context)
+            setOnCheckedChangeListener { _, on -> Prefs.setKeepAccess(context, on) }
+        }
+        val revoke = Button(this).apply { text = "Stop screen access now" }
         val info = TextView(this).apply {
             text = "\nWhat this app does:\n• Keeps this device connected to your organization's URDMS server.\n" +
                 "• An administrator can view the screen only after you tap Allow on the screen-capture prompt.\n" +
                 "• Touch control works only if you enable the Accessibility service.\n" +
                 "• A notification is always visible while the agent or a session is running."
         }
-        listOf(status, server, code, pair, start, access, unpair, info).forEach { root.addView(it) }
+        listOf(status, server, code, pair, start, access, keep, revoke, unpair, info).forEach { root.addView(it) }
         setContentView(ScrollView(this).apply { addView(root) })
 
         pair.setOnClickListener {
@@ -84,6 +93,10 @@ class MainActivity : Activity() {
         }
         start.setOnClickListener { if (Prefs.token(this) == null) status.text = "Pair first" else startAgent() }
         access.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        revoke.setOnClickListener {
+            if (Prefs.token(this) != null) startService(Intent(this, AgentService::class.java).setAction(AgentService.ACTION_REVOKE_CAPTURE))
+            status.text = "Screen access stopped. A viewer needs your approval again."
+        }
         unpair.setOnClickListener {
             stopService(Intent(this, AgentService::class.java))
             Prefs.clear(this)
