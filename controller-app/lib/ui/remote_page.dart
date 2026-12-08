@@ -447,11 +447,23 @@ class _RemotePageState extends State<RemotePage> {
     );
   }
 
+  bool get _android => isMobileDevice(Live.I.devices[widget.deviceId] ?? {});
+
   Widget _specialKeys() => PopupMenuButton<String>(
         tooltip: 'Special keys',
         icon: const Icon(Icons.keyboard_command_key_rounded),
         onSelected: (k) => _send({'t': 'special', 'k': k}),
-        itemBuilder: (_) => const [
+        itemBuilder: (_) => _android
+            ? const [
+                PopupMenuItem(value: 'back', child: Text('Back')),
+                PopupMenuItem(value: 'home', child: Text('Home')),
+                PopupMenuItem(value: 'recents', child: Text('Recent apps')),
+                PopupMenuItem(value: 'notifications', child: Text('Notifications')),
+                PopupMenuItem(value: 'quick_settings', child: Text('Quick settings')),
+                PopupMenuItem(value: 'power', child: Text('Power menu')),
+                PopupMenuItem(value: 'lock', child: Text('Lock screen')),
+              ]
+            : const [
           PopupMenuItem(value: 'win', child: Text('Windows key')),
           PopupMenuItem(value: 'alt_tab', child: Text('Alt + Tab')),
           PopupMenuItem(value: 'task_manager', child: Text('Task Manager (Ctrl+Shift+Esc)')),
@@ -466,7 +478,7 @@ class _RemotePageState extends State<RemotePage> {
   Widget _keyboardField() => TextField(
         controller: _textCtl,
         autofocus: true,
-        decoration: const InputDecoration(hintText: 'Type here to send text to the PC'),
+        decoration: InputDecoration(hintText: _android ? 'Type here to send text to the device' : 'Type here to send text to the PC'),
         onChanged: _onTextChanged,
         onSubmitted: (_) {
           _send({'t': 'special', 'k': 'enter'});
@@ -512,7 +524,7 @@ class _RemotePageState extends State<RemotePage> {
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
             decoration: BoxDecoration(color: const Color(0xFF171D2D), borderRadius: BorderRadius.circular(28), border: Border.all(color: const Color(0xFF2A3350))),
             child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-              btn(Icons.ads_click_rounded, 'Next tap is a right-click', () => setState(() => _rightClickNext = !_rightClickNext), on: _rightClickNext),
+              btn(Icons.ads_click_rounded, _android ? 'Next tap is Back' : 'Next tap is a right-click', () => setState(() => _rightClickNext = !_rightClickNext), on: _rightClickNext),
               btn(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded, 'Keyboard', () => setState(() => _showKeyboard = !_showKeyboard), on: _showKeyboard),
               btn(Icons.backspace_outlined, 'Backspace', () => _send({'t': 'special', 'k': 'backspace'})),
               btn(Icons.keyboard_return_rounded, 'Enter', () => _send({'t': 'special', 'k': 'enter'})),

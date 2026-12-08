@@ -20,8 +20,7 @@ class DevicePage extends StatefulWidget {
   State<DevicePage> createState() => _DevicePageState();
 }
 
-class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 3, vsync: this);
+class _DevicePageState extends State<DevicePage> {
 
   int get id => widget.deviceId;
 
@@ -37,7 +36,8 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
   }
 
   Future<void> _message() async {
-    final t = await prompt(context, 'Send message to PC', label: 'Message', maxLines: 3);
+    final mobile = isMobileDevice(Live.I.devices[id] ?? {});
+    final t = await prompt(context, mobile ? 'Send message to device' : 'Send message to PC', label: 'Message', maxLines: 3);
     if (t != null && t.trim().isNotEmpty) _cmd('message', args: {'text': t.trim(), 'from': Api.I.username});
   }
 
@@ -101,6 +101,7 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
         }
         final online = d['online'] == true;
         final wide = MediaQuery.sizeOf(context).width >= 900;
+        final mobile = isMobileDevice(d);
         final info = _InfoPanel(d: d);
         final actions = Wrap(spacing: 8, runSpacing: 8, children: [
           AppButton('View screen',
@@ -115,7 +116,7 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
             AppButton('Lock', icon: Icons.lock_outline, variant: BtnVariant.outline, onPressed: online ? () => _cmd('lock') : null),
             AppButton('Message', icon: Icons.chat_bubble_outline, variant: BtnVariant.outline, onPressed: online ? _message : null),
           ],
-          if (Api.I.isAdmin) ...[
+          if (Api.I.isAdmin && !mobile) ...[
             AppButton('Restart',
                 icon: Icons.restart_alt_rounded,
                 variant: BtnVariant.outline,
@@ -125,11 +126,15 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
                 variant: BtnVariant.destructive,
                 onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
           ],
-          if (Api.I.isOperator)
+          if (Api.I.isOperator && !mobile)
             AppButton('Cancel shutdown', icon: Icons.cancel_schedule_send, variant: BtnVariant.ghost, onPressed: online ? () => _cmd('cancel_shutdown') : null),
         ]);
 
-        return Scaffold(
+        final tabs = mobile ? const ['Apps', 'Commands'] : const ['Installed apps', 'Processes', 'Commands'];
+        return DefaultTabController(
+          key: ValueKey(tabs.length),
+          length: tabs.length,
+          child: Scaffold(
           appBar: AppBar(
             title: Row(children: [Flexible(child: Text(deviceLabel(d), overflow: TextOverflow.ellipsis)), const SizedBox(width: 6), StatusDot(online)]),
             actions: [
@@ -144,28 +149,25 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                   child: FadeSlideIn(child: wide
                       ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          SizedBox(width: 420, child: _Thumb(id: id, online: online)),
+                          SizedBox(width: 420, child: _Thumb(id: id, online: online, mobile: mobile)),
                           const SizedBox(width: 16),
                           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [info, const SizedBox(height: 12), actions])),
                         ])
                       : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          _Thumb(id: id, online: online), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
+                          _Thumb(id: id, online: online, mobile: mobile), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
                         ])),
                 ),
               ),
               SliverToBoxAdapter(
-                child: TabBar(controller: _tabs, isScrollable: true, tabAlignment: TabAlignment.start, tabs: const [
-                  Tab(text: 'Installed apps'),
-                  Tab(text: 'Processes'),
-                  Tab(text: 'Commands'),
-                ]),
+                child: TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [for (final t in tabs) Tab(text: t)]),
               ),
             ],
-            body: TabBarView(controller: _tabs, children: [
-              _AppsTab(deviceId: id, online: online),
-              _ProcessesTab(deviceId: id, online: online),
+            body: TabBarView(children: [
+              _AppsTab(deviceId: id, online: online, mobile: mobile),
+              if (!mobile) _ProcessesTab(deviceId: id, online: online),
               _HistoryTab(deviceId: id),
             ]),
+          ),
           ),
         );
       },
@@ -176,7 +178,8 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
 class _Thumb extends StatelessWidget {
   final int id;
   final bool online;
-  const _Thumb({required this.id, required this.online});
+  final bool mobile;
+  const _Thumb({required this.id, required this.online, this.mobile = false});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -195,7 +198,16 @@ class _Thumb extends StatelessWidget {
                     builder: (_, img, _) => AnimatedSwitcher(
                       duration: kMed,
                       child: img == null
-                          ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true)
+                          ? (mobile
+                              ? Center(
+                                  key: const ValueKey('phone'),
+                                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                                    Icon(Icons.smartphone_rounded, color: Colors.white.withValues(alpha: 0.5), size: 36),
+                                    const SizedBox(height: 6),
+                                    Text('Tap "View screen" for a live view', style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 12.5)),
+                                  ]),
+                                )
+                              : const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true))
                           : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
                     ),
                   )
@@ -218,14 +230,24 @@ class _InfoPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ramPct = (d['ramUsed'] != null && (d['ramTotal'] ?? 0) > 0) ? d['ramUsed'] / d['ramTotal'] : 0.0;
+    final mobile = isMobileDevice(d);
     final rows = <List<String>>[
-      ['Hostname', '${d['hostname'] ?? '-'}'],
+      if (mobile) ...[
+        ['Type', mobileKind(d)],
+        ['Model', '${d['hostname'] ?? '-'}'],
+        ['Network', '${d['network'] ?? '-'}'],
+        ['Touch control', d['controlEnabled'] == null ? '-' : (d['controlEnabled'] == true ? 'Enabled' : 'Off (Accessibility service not enabled)')],
+      ] else
+        ['Hostname', '${d['hostname'] ?? '-'}'],
       ['IP address', '${d['ip'] ?? '-'}'],
       ['Operating system', '${d['os'] ?? '-'}'],
       ['Platform / agent', '${d['platform'] ?? '-'} / ${d['agentVersion'] ?? '-'}'],
-      ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
-      ['Foreground app', '${d['foregroundApp'] ?? '-'}'],
-      ['Window title', '${d['foregroundTitle'] ?? '-'}'],
+      if (mobile)
+        ['Group', '${d['lab'] ?? '-'}']
+      else
+        ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
+      ['Foreground app', '${(mobile ? (d['foregroundTitle'] ?? d['foregroundApp']) : d['foregroundApp']) ?? '-'}'],
+      if (!mobile) ['Window title', '${d['foregroundTitle'] ?? '-'}'],
       ['Uptime', fmtUptime(d['uptime'])],
       ['Last seen', fmtTime(d['lastSeen'])],
       ['Device ID', '${d['id']}'],
@@ -252,7 +274,10 @@ class _InfoPanel extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             if (d['online'] == true) ...[
-              _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
+              if (mobile && batteryOf(d) != null)
+                _bar(context, 'Battery', batteryOf(d)! / 100, '${batteryOf(d)}%${d['charging'] == true ? ' · charging' : ''}')
+              else if (!mobile)
+                _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
               _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
               const SizedBox(height: 10),
               const Divider(),
@@ -277,7 +302,7 @@ class _InfoPanel extends StatelessWidget {
   Widget _bar(BuildContext context, String label, double v, String text) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 5),
         child: Row(children: [
-          SizedBox(width: 44, child: Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: context.cs.onSurfaceVariant))),
+          SizedBox(width: 56, child: Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: context.cs.onSurfaceVariant))),
           Expanded(child: MiniBar(v, height: 9)),
           const SizedBox(width: 12),
           SizedBox(width: 128, child: Text(text, textAlign: TextAlign.end, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
@@ -290,7 +315,8 @@ class _InfoPanel extends StatelessWidget {
 class _AppsTab extends StatefulWidget {
   final int deviceId;
   final bool online;
-  const _AppsTab({required this.deviceId, required this.online});
+  final bool mobile;
+  const _AppsTab({required this.deviceId, required this.online, this.mobile = false});
 
   @override
   State<_AppsTab> createState() => _AppsTabState();
@@ -316,6 +342,11 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
         toast(context, 'Failed: ${r['output']}', error: true);
       }
     });
+  }
+
+  Future<void> _launch(Map app) async {
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'launch_app', {'appKey': app['appKey']}));
+    if (r != null && mounted) toast(context, '${r['status']}: ${r['output'] ?? ''}', error: r['status'] == 'FAILED');
   }
 
   Future<void> _install() async {
@@ -346,8 +377,10 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
   }
 
   Future<void> _uninstall(Map app) async {
-    final warn = app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.';
-    if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this PC?$warn',
+    final warn = widget.mobile
+        ? '\n\nAndroid shows a confirmation prompt on the device; the user must tap OK.'
+        : (app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.');
+    if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this ${widget.mobile ? 'device' : 'PC'}?$warn',
         danger: true, ok: 'Uninstall')) {
       return;
     }
@@ -373,7 +406,7 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
             icon: _loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
             label: Text(_apps == null ? 'Scan installed apps' : 'Rescan'),
           ),
-          if (Api.I.isAdmin)
+          if (Api.I.isAdmin && !widget.mobile)
             FilledButton.icon(onPressed: widget.online ? _install : null, icon: const Icon(Icons.download), label: const Text('Install software')),
           if (_apps != null)
             SizedBox(
@@ -387,7 +420,7 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
       ),
       Expanded(
         child: _apps == null
-            ? const EmptyState(Icons.apps, 'Scan the PC to list installed applications\n(from the Windows registry).')
+            ? EmptyState(Icons.apps, widget.mobile ? 'Scan the device to list the apps you can open or remove.\nSystem apps are not listed.' : 'Scan the PC to list installed applications\n(from the Windows registry).')
             : ListView.builder(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 itemCount: apps.length,
@@ -398,13 +431,16 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
                     leading: const Icon(Icons.inventory_2_outlined),
                     title: Text('${a['name']}'),
                     subtitle: Text([a['version'], a['publisher'], a['scope']].where((e) => e != null).join(' · ')),
-                    trailing: Api.I.isAdmin
-                        ? IconButton(
-                            tooltip: 'Uninstall',
-                            icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
-                            onPressed: widget.online ? () => _uninstall(a) : null,
-                          )
-                        : null,
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (widget.mobile && Api.I.isAdmin)
+                        IconButton(tooltip: 'Open on device', icon: const Icon(Icons.open_in_new_rounded), onPressed: widget.online ? () => _launch(a) : null),
+                      if (Api.I.isAdmin)
+                        IconButton(
+                          tooltip: 'Uninstall',
+                          icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
+                          onPressed: widget.online ? () => _uninstall(a) : null,
+                        ),
+                    ]),
                   ));
                 },
               ),

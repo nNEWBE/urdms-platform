@@ -10,6 +10,7 @@ import 'bottom_bar.dart';
 import 'dashboard_page.dart';
 import 'device_page.dart';
 import 'jarvis_page.dart';
+import 'mobile_page.dart';
 import 'requests_page.dart';
 import 'settings_page.dart';
 import 'kit.dart';
@@ -42,6 +43,7 @@ class _ShellState extends State<Shell> {
         _Dest('Lab Monitor', Icons.grid_view_outlined, Icons.grid_view_rounded, 'Monitor', () => const DashboardPage()),
         _Dest('Requests', Icons.inbox_outlined, Icons.inbox_rounded, 'Monitor', () => const RequestsPage()),
         _Dest('JARVIS', Icons.graphic_eq_rounded, Icons.graphic_eq_rounded, 'Monitor', () => const JarvisPage()),
+        _Dest('Mobile devices', Icons.smartphone_outlined, Icons.smartphone_rounded, 'Monitor', () => const MobilePage()),
         _Dest('Reports', Icons.insights_outlined, Icons.insights_rounded, 'Manage', () => const ReportsPage()),
         _Dest('Software Catalog', Icons.apps_outlined, Icons.apps_rounded, 'Manage', () => const CatalogPage()),
         _Dest('Blocklist', Icons.block_outlined, Icons.block_rounded, 'Manage', () => const BlocklistPage()),

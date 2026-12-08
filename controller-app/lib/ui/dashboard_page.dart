@@ -519,7 +519,17 @@ class _DeviceTileState extends State<DeviceTile> with SingleTickerProviderStateM
                       style: context.tt.bodySmall?.copyWith(color: alert != null ? p.danger : cs.onSurfaceVariant),
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (online) ...[
+                    if (online && isMobileDevice(d)) ...[
+                      const SizedBox(height: 8),
+                      Row(children: [
+                        Icon(Icons.smartphone_rounded, size: 14, color: cs.outline),
+                        const SizedBox(width: 6),
+                        Text(batteryOf(d) != null ? '${batteryOf(d)}%' : '-', style: context.tt.labelSmall?.copyWith(color: cs.outline)),
+                        const SizedBox(width: 6),
+                        Expanded(child: MiniBar((batteryOf(d) ?? 0) / 100, height: 5)),
+                        if (d['network'] != null) ...[const SizedBox(width: 12), Text('${d['network']}', style: context.tt.labelSmall?.copyWith(color: cs.outline))],
+                      ]),
+                    ] else if (online) ...[
                       const SizedBox(height: 8),
                       Row(children: [
                         Text('CPU', style: context.tt.labelSmall?.copyWith(color: cs.outline)),
@@ -575,7 +585,12 @@ class _DeviceRow extends StatelessWidget {
                 if (alert != null) Text(alert, style: TextStyle(fontSize: 12.5, color: context.pal.danger, fontWeight: FontWeight.w600)),
               ]),
             ),
-            if (online)
+            if (online && isMobileDevice(d))
+              SizedBox(
+                width: 84,
+                child: Text('${batteryOf(d) ?? '-'}%', textAlign: TextAlign.end, style: context.mono(size: 12)),
+              )
+            else if (online)
               SizedBox(
                 width: 84,
                 child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
