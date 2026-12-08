@@ -1,11 +1,11 @@
 {
-    "name": "urdms_controller",
-    "short_name": "urdms_controller",
+    "name": "URDMS Console",
+    "short_name": "URDMS",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#09090B",
+    "theme_color": "#09090B",
+    "description": "URDMS console: monitor and control lab devices",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [
