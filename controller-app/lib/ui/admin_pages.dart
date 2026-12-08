@@ -39,6 +39,18 @@ class _CrudPageState extends State<_CrudPage> {
 
   void _reload() => setState(() => _f = Api.I.get(widget.path));
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.canEdit) claimShellAction(this, ShellAction(Icons.add_rounded, 'Add ${widget.title}', _add));
+  }
+
+  @override
+  void dispose() {
+    releaseShellAction(this);
+    super.dispose();
+  }
+
   Future<void> _add() async {
     final ctls = {for (final f in widget.fields) f.$1: TextEditingController()};
     final ok = await showDialog<bool>(
@@ -155,6 +167,18 @@ class UsersPage extends StatefulWidget {
 
 class _UsersPageState extends State<UsersPage> {
   late Future<dynamic> _f = Api.I.get('/api/users');
+
+  @override
+  void initState() {
+    super.initState();
+    claimShellAction(this, ShellAction(Icons.person_add_alt_1_rounded, 'Add user', _add));
+  }
+
+  @override
+  void dispose() {
+    releaseShellAction(this);
+    super.dispose();
+  }
 
   Future<void> _add() async {
     final u = TextEditingController(), p = TextEditingController();
@@ -444,12 +468,11 @@ IconData _catalogIcon(Map i) {
   return Icons.apps_rounded;
 }
 
-/// Extended FAB on roomy screens, compact round one on phones so it never hides list rows.
-Widget _fab(BuildContext context, IconData icon, String label, VoidCallback onTap) {
-  final narrow = MediaQuery.sizeOf(context).width < 700;
-  return narrow
-      ? FloatingActionButton(onPressed: onTap, tooltip: label, child: Icon(icon))
-      : FloatingActionButton.extended(onPressed: onTap, icon: Icon(icon), label: Text(label));
+/// Extended FAB on desktop. On phones (shell bottom bar) there is none: the bar's centre
+/// button takes over this page's action instead (see [claimShellAction]).
+Widget? _fab(BuildContext context, IconData icon, String label, VoidCallback onTap) {
+  if (MediaQuery.sizeOf(context).width < 900) return null;
+  return FloatingActionButton.extended(onPressed: onTap, icon: Icon(icon), label: Text(label));
 }
 
 /// Host resource usage (CPU / RAM / swap / disk), admin only. Auto-refreshes every 5 s.

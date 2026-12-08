@@ -3,6 +3,36 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import 'theme.dart';
 
+/// A page-specific primary action that the phone shell shows on its centre button.
+class ShellAction {
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  const ShellAction(this.icon, this.label, this.onTap);
+}
+
+/// Current page action (null = shell default). Only the owner that set it can clear it,
+/// so a page leaving after the next one registered can't wipe the new action.
+final ValueNotifier<ShellAction?> shellAction = ValueNotifier(null);
+Object? _shellActionOwner;
+
+void claimShellAction(State owner, ShellAction a) {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!owner.mounted) return;
+    _shellActionOwner = owner;
+    shellAction.value = a;
+  });
+}
+
+void releaseShellAction(State owner) {
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (_shellActionOwner == owner) {
+      _shellActionOwner = null;
+      shellAction.value = null;
+    }
+  });
+}
+
 void toast(BuildContext context, String msg, {bool error = false}) {
   final m = ScaffoldMessenger.maybeOf(context);
   m?.hideCurrentSnackBar();
