@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from . import tools
 from .tools import Server, ServerError
 
-MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
 API_KEY = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 MAX_STEPS = 8
 PENDING_TTL = 300
@@ -143,7 +143,10 @@ def _agent(server: Server, me: dict, message: str, history: list[Turn]) -> dict:
         return {"reply": "I stopped after several steps; please narrow the request.", "actions": actions, "pending": pending}
     except Exception as e:  # network down, quota, invalid key ...
         fb = offline(server, me, message)
-        fb["reply"] = f"(Gemini unavailable: {type(e).__name__}. Offline mode.) " + fb["reply"]
+        code = getattr(e, "code", None)
+        why = {404: "the AI model name is not available for this key", 429: "the Gemini quota is used up, try again in a minute",
+               401: "the Gemini key was rejected", 403: "the Gemini key was rejected"}.get(code, f"error {code or type(e).__name__}")
+        fb["reply"] = f"(Smart answers are paused: {why}. Using basic offline commands.) " + fb["reply"]
         return fb
 
 
