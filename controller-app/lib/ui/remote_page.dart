@@ -70,7 +70,7 @@ class _RemotePageState extends State<RemotePage> {
       case 'session_created':
         if (_sessionId != null) return;
         _sessionId = m['sessionId'];
-        _setState('Connecting peer-to-peer...');
+        _setState(_android ? 'Waiting for the device user to tap Allow on the phone...' : 'Connecting peer-to-peer...');
         await _createPeer(List<dynamic>.from(m['iceServers'] ?? []));
         break;
       case 'signal':

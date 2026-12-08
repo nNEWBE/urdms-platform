@@ -87,7 +87,17 @@ public class Hub {
         return s != null && s.isOpen();
     }
 
-    public List<Map<String, Object>> iceServers() { return ice.getIceServers(); }
+    public List<Map<String, Object>> iceServers() {
+        // Spring binds a nested YAML list inside Map<String,Object> as an index-keyed Map ({"0":..,"1":..}).
+        // WebRTC clients need "urls" as a string or array, so turn such maps back into lists.
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> s : ice.getIceServers()) {
+            Map<String, Object> c = new LinkedHashMap<>(s);
+            if (c.get("urls") instanceof Map<?, ?> m) c.put("urls", new ArrayList<>(m.values()));
+            out.add(c);
+        }
+        return out;
+    }
 
     /** Device + live state as a flat JSON object for consoles. */
     public ObjectNode view(Device d) {

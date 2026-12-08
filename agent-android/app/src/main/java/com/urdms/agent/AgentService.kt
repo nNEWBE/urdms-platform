@@ -242,9 +242,17 @@ class AgentService : Service() {
         }
         startFg("Shared with ${req.optString("viewer")}", true)
         session?.close(true)
-        session = RtcSession(this, sid, req.optBoolean("control"), req.optJSONArray("iceServers") ?: JSONArray(), data) {
-            session = null
+        // A failure while building the WebRTC session must end the session, not crash the whole agent.
+        session = try {
+            RtcSession(this, sid, req.optBoolean("control"), req.optJSONArray("iceServers") ?: JSONArray(), data) {
+                session = null
+                startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start session $sid", e)
+            send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", "Could not start screen sharing: ${e.message ?: e}"))
             startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false)
+            null
         }
     }
 
@@ -283,7 +291,11 @@ class AgentService : Service() {
             val servers = (0 until ice.length()).map { i ->
                 val s = ice.getJSONObject(i)
                 val urls = s.opt("urls")
-                val list = if (urls is JSONArray) (0 until urls.length()).map { urls.getString(it) } else listOf(urls.toString())
+                val list = when (urls) {
+                    is JSONArray -> (0 until urls.length()).map { urls.getString(it) }
+                    is JSONObject -> urls.keys().asSequence().map { urls.getString(it) }.toList() // index-keyed map from older servers
+                    else -> listOf(urls.toString())
+                }
                 PeerConnection.IceServer.builder(list).setUsername(s.optString("username", "")).setPassword(s.optString("credential", "")).createIceServer()
             }
             val cfg = PeerConnection.RTCConfiguration(servers).apply { sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN }
