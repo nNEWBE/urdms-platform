@@ -266,7 +266,21 @@ class AgentService : Service() {
         private val factory: PeerConnectionFactory
         private val capturer: ScreenCapturerAndroid
         private val pc: PeerConnection
-        private val metrics = service.resources.displayMetrics
+        /** Real screen size in pixels right now (follows rotation). */
+        private fun screenPx(): Pair<Int, Int> {
+            val dm = android.util.DisplayMetrics()
+            val d = service.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            @Suppress("DEPRECATION") d.getRealMetrics(dm)
+            return dm.widthPixels to dm.heightPixels
+        }
+
+        /** Capture size: long side up to 1920 px (sharp text), even numbers, never upscaled. */
+        private fun captureSize(): Pair<Int, Int> {
+            val (w, h) = screenPx()
+            val scale = minOf(1f, 1920f / maxOf(w, h).coerceAtLeast(1))
+            return ((w * scale).toInt() and 1.inv()).coerceAtLeast(2) to ((h * scale).toInt() and 1.inv()).coerceAtLeast(2)
+        }
+        private var lastSize = 0 to 0
         private var downX = 0f; private var downY = 0f; private var downAt = 0L
         private var lastX = 0f; private var lastY = 0f
         private var closed = false
@@ -284,8 +298,17 @@ class AgentService : Service() {
             })
             val source = factory.createVideoSource(true)
             capturer.initialize(SurfaceTextureHelper.create("capture", egl.eglBaseContext), service, source.capturerObserver)
-            val scale = 1280f / maxOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1280)
-            capturer.startCapture((metrics.widthPixels * scale).toInt(), (metrics.heightPixels * scale).toInt(), 30)
+            lastSize = captureSize()
+            capturer.startCapture(lastSize.first, lastSize.second, 30)
+            // Follow rotation: resize the virtual display when the screen turns between portrait and landscape.
+            main.postDelayed(object : Runnable {
+                override fun run() {
+                    if (closed) return
+                    val sz = captureSize()
+                    if (sz != lastSize) { lastSize = sz; runCatching { capturer.changeCaptureFormat(sz.first, sz.second, 30) } }
+                    main.postDelayed(this, 700)
+                }
+            }, 700)
             val track = factory.createVideoTrack("screen", source)
 
             val servers = (0 until ice.length()).map { i ->
@@ -316,7 +339,14 @@ class AgentService : Service() {
                 override fun onRenegotiationNeeded() {}
                 override fun onAddTrack(r: RtpReceiver, s: Array<out MediaStream>) {}
             })!!
-            pc.addTrack(track, listOf("desktop"))
+            val sender = pc.addTrack(track, listOf("desktop"))
+            // Screen content needs bitrate for sharp text: allow up to 8 Mbps and prefer resolution over frame rate.
+            runCatching {
+                val p = sender.parameters
+                p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                p.encodings.forEach { it.maxBitrateBps = 8_000_000; it.minBitrateBps = 1_500_000; it.maxFramerate = 30 }
+                sender.parameters = p
+            }
             listOf("input" to DataChannel.Init(), "mouse" to DataChannel.Init().apply { ordered = false; maxRetransmits = 0 }).forEach { (label, init) ->
                 val ch = pc.createDataChannel(label, init)
                 ch.registerObserver(object : DataChannel.Observer {
@@ -359,8 +389,9 @@ class AgentService : Service() {
         /** Maps normalized 0..1 coordinates to screen pixels; taps and swipes via the Accessibility service. */
         private fun input(m: JSONObject) {
             val ctl = ControlService.instance ?: return
-            val x = (m.optDouble("x", -1.0) * metrics.widthPixels).toFloat()
-            val y = (m.optDouble("y", -1.0) * metrics.heightPixels).toFloat()
+            val (sw, sh) = screenPx()
+            val x = (m.optDouble("x", -1.0) * sw).toFloat()
+            val y = (m.optDouble("y", -1.0) * sh).toFloat()
             when (m.optString("t")) {
                 "down" -> { downX = x; downY = y; downAt = SystemClock.uptimeMillis(); lastX = x; lastY = y }
                 "move" -> if (x >= 0) { lastX = x; lastY = y }
@@ -371,7 +402,7 @@ class AgentService : Service() {
                     else ctl.gesture(downX, downY, ux, uy, if (Math.hypot((ux - downX).toDouble(), (uy - downY).toDouble()) < 15) 50 else dur.coerceIn(80, 1500))
                 }
                 "wheel" -> {
-                    val cx = metrics.widthPixels / 2f; val cy = metrics.heightPixels / 2f
+                    val cx = sw / 2f; val cy = sh / 2f
                     val dy = (-m.optDouble("dy") * 2).toFloat().coerceIn(-cy + 10, cy - 10)
                     ctl.gesture(cx, cy, cx, cy + dy, 250)
                 }
