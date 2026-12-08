@@ -152,7 +152,7 @@ public class Hub {
             devices.save(d);
             deviceChanged(d);
             send(ws, Map.of("type", "welcome", "deviceId", d.id, "name", nz(d.name, d.hostname),
-                    "iceServers", iceServers()));
+                    "lab", nz(d.lab, ""), "iceServers", iceServers()));
             pushRequestsToAgent(d.id);
         });
         log.info("Agent {} connected from {}", deviceId, remoteIp);

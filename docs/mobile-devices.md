@@ -2,6 +2,10 @@
 
 Phones and tablets are managed devices like lab PCs: they pair with a one-time code, appear in the console and are controlled with the same pages. The console has a **Mobile devices** page (sidebar; on phones: More sheet) that lists them. They also still appear in the Lab Monitor (grouped under the lab name chosen at pairing, default "Mobile devices").
 
+## Tell people before you enrol their device
+
+Before pairing a phone or tablet, post or hand out a notice saying the device is managed and monitored, and what that means in practice. In most places this is also a legal expectation for monitoring a device someone uses, not just good manners. [student-monitoring-notice.md](student-monitoring-notice.md) is a ready-to-edit template; the group/room name you put on it should match the **group name** you use when generating the pairing code below, since the agent shows that same name on the device.
+
 ## Enrol a phone or tablet
 
 1. Console: **Mobile devices -> Add mobile device** (admin). Pick a group name and tap *Generate code*. The code is valid 10 minutes and single use.
@@ -18,6 +22,7 @@ The server address must be reachable from the phone (LAN IP, Tailscale address o
 | Action | Android | Notes |
 |---|---|---|
 | Online status, last seen, model, OS | yes | `hello` + heartbeat |
+| Visible monitoring notice | always on | the agent shows **"Lab monitoring active — &lt;room&gt;"** in a permanent notification the whole time it's connected (the room name is whatever you entered as the group/lab when pairing); it is never hidden |
 | Battery, charging, network (Wi-Fi/Mobile/...), phone vs tablet | yes | heartbeat fields `battery`, `charging`, `network`, `formFactor`; server passes them through to the console |
 | App in use / blocklist alerts | yes, with Accessibility on | package name is matched against the blocklist like a process name |
 | Live thumbnail in the grid | **no** | Android needs the user's consent for every screen capture, so there is no silent screenshot; cards show a device glyph |

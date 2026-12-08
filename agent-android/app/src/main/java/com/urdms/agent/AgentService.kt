@@ -59,8 +59,8 @@ class AgentService : Service() {
     override fun onCreate() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_AGENT, "Agent status", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_SESSION, "Remote session requests", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_AGENT, "Lab monitoring status", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_SESSION, "Lab monitoring: remote session requests", NotificationManager.IMPORTANCE_HIGH))
         startFg("Connecting to ${Prefs.server(this)}", false)
         connect()
         main.postDelayed(object : Runnable {
@@ -82,12 +82,18 @@ class AgentService : Service() {
         super.onDestroy()
     }
 
+    /** Shown at all times in the persistent notification, so this device's lab/room monitoring is never silent. */
+    private fun labTitle(): String {
+        val lab = Prefs.lab(this)
+        return if (lab.isNullOrBlank()) "Lab monitoring active" else "Lab monitoring active — $lab"
+    }
+
     private fun startFg(text: String, projectingNow: Boolean) {
         val projecting = projectingNow || host != null
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CH_AGENT)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
-            .setContentTitle(if (session != null || projectingNow) "Your screen is being shared" else if (host != null) "Screen access approved" else "URDMS agent")
+            .setContentTitle(if (session != null || projectingNow) "Your screen is being shared" else if (host != null) "Screen access approved" else labTitle())
             .setContentText(text).setContentIntent(open).setOngoing(true).build()
         if (Build.VERSION.SDK_INT >= 29) {
             var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
@@ -165,6 +171,10 @@ class AgentService : Service() {
 
     private fun handle(m: JSONObject) {
         when (m.optString("type")) {
+            "welcome" -> {
+                val lab = m.optString("lab", "")
+                if (lab != Prefs.lab(this)) { Prefs.saveLab(this, lab); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false) }
+            }
             "command" -> runCommand(m)
             "session_start" -> if (host != null) startSession(m.optString("sessionId"), m) else askConsent(m)
             "signal" -> {

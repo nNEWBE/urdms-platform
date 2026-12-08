@@ -28,6 +28,9 @@ object Prefs {
     fun deviceId(c: Context) = p(c).getLong("deviceId", 0)
     fun save(c: Context, server: String, token: String, id: Long) =
         p(c).edit().putString("server", server).putString("token", token).putLong("deviceId", id).apply()
+    /** The lab/room name the admin assigned when generating the pairing code (server's "welcome" message). */
+    fun lab(c: Context) = p(c).getString("lab", null)
+    fun saveLab(c: Context, lab: String?) = p(c).edit().putString("lab", lab).apply()
     /** Keep the approved screen capture between viewer sessions (so the user is asked once, not every time). */
     fun keepAccess(c: Context) = p(c).getBoolean("keepAccess", true)
     fun setKeepAccess(c: Context, v: Boolean) = p(c).edit().putBoolean("keepAccess", v).apply()
@@ -63,10 +66,12 @@ class MainActivity : Activity() {
         }
         val revoke = Button(this).apply { text = "Stop screen access now" }
         val info = TextView(this).apply {
-            text = "\nWhat this app does:\n• Keeps this device connected to your organization's URDMS server.\n" +
-                "• An administrator can view the screen only after you tap Allow on the screen-capture prompt.\n" +
+            text = "\nThis is official IT equipment monitoring, not a personal app.\n\n" +
+                "What this app does:\n• Keeps this device connected to your organization's URDMS server.\n" +
+                "• A notification always reads \"Lab monitoring active\" while the agent is running, named to this device's assigned room.\n" +
+                "• An administrator can view the screen only after you tap Allow on the screen-capture prompt. With \"Remember screen-share approval\" on, that approval lasts until you tap Stop or Android ends it; Android's own screen-capture indicator stays visible the whole time.\n" +
                 "• Touch control works only if you enable the Accessibility service.\n" +
-                "• A notification is always visible while the agent or a session is running."
+                "• A notification is always visible while the agent or a session is running — never hidden."
         }
         listOf(status, server, code, pair, start, access, keep, revoke, unpair, info).forEach { root.addView(it) }
         setContentView(ScrollView(this).apply { addView(root) })
@@ -112,6 +117,7 @@ class MainActivity : Activity() {
     private fun refresh() {
         status.text = if (Prefs.token(this) == null) "Not paired" else
             "Paired: device ${Prefs.deviceId(this)} → ${Prefs.server(this)}\n" +
+                "Room: ${Prefs.lab(this)?.takeIf { it.isNotBlank() } ?: "(not set)"}\n" +
                 "Touch control: ${if (ControlService.instance != null) "enabled" else "disabled"}"
     }
 
