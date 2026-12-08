@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/live.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 /// Generic "list + add + delete" page backed by a REST collection.
@@ -16,6 +17,7 @@ class _CrudPage extends StatefulWidget {
   final String Function(Map) subtitleOf;
   final List<(String key, String label)> fields;
   final bool canEdit;
+  final IconData Function(Map)? iconOf;
   const _CrudPage({
     required this.title,
     required this.path,
@@ -25,6 +27,7 @@ class _CrudPage extends StatefulWidget {
     required this.subtitleOf,
     required this.fields,
     required this.canEdit,
+    this.iconOf,
   });
 
   @override
@@ -73,28 +76,33 @@ class _CrudPageState extends State<_CrudPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      floatingActionButton: widget.canEdit ? FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.add), label: const Text('Add')) : null,
+      floatingActionButton: widget.canEdit ? _fab(context, Icons.add_rounded, 'Add', _add) : null,
       body: FutureBuilder(
         future: _f,
         builder: (_, s) {
           if (s.hasError) return EmptyState(Icons.error_outline, '${s.error}');
           if (!s.hasData) return const Center(child: CircularProgressIndicator());
           final l = s.data as List;
-          return ListView(padding: const EdgeInsets.all(16), children: [
-            Text(widget.title, style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 4),
-            Text(widget.help, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-            const SizedBox(height: 12),
-            if (l.isEmpty) const EmptyState(Icons.inbox, 'Nothing here yet.'),
-            for (final i in l)
-              Card(
-                child: ListTile(
-                  leading: Icon(widget.icon),
-                  title: Text(widget.titleOf(i)),
-                  subtitle: Text(widget.subtitleOf(i)),
-                  trailing: widget.canEdit
-                      ? IconButton(icon: const Icon(Icons.delete_outline), onPressed: () => _delete(i))
-                      : null,
+          return ListView(padding: pagePadding(context), children: [
+            PageHeader(widget.title, subtitle: widget.help),
+            if (l.isEmpty) const EmptyState(Icons.inbox_rounded, 'Nothing here yet.'),
+            for (var n = 0; n < l.length; n++)
+              FadeSlideIn(
+                delay: FadeSlideIn.stagger(n, stepMs: 30),
+                child: Card(
+                  child: ListTile(
+                    leading: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(color: context.cs.primary.withValues(alpha: 0.12), borderRadius: BorderRadius.circular(Radii.sm)),
+                      child: Icon(widget.iconOf?.call(l[n]) ?? widget.icon, color: context.cs.primary, size: 20),
+                    ),
+                    title: Text(widget.titleOf(l[n]), style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(widget.subtitleOf(l[n]), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    trailing: widget.canEdit
+                        ? IconButton(icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger), onPressed: () => _delete(l[n]))
+                        : null,
+                  ),
                 ),
               ),
             const SizedBox(height: 80),
@@ -114,8 +122,9 @@ class CatalogPage extends StatelessWidget {
         path: '/api/catalog',
         help: 'Only these packages can be installed remotely (via winget). Find IDs with "winget search <name>".',
         icon: Icons.apps,
+        iconOf: _catalogIcon,
         titleOf: (i) => i['name'],
-        subtitleOf: (i) => '${i['wingetId']} · ${i['category'] ?? ''}',
+        subtitleOf: (i) => '${i['category'] ?? 'Software'} · ${i['wingetId']}',
         fields: const [('name', 'Display name'), ('wingetId', 'winget package ID'), ('category', 'Category (IDE, Compiler, ...)')],
         canEdit: Api.I.isAdmin,
       );
@@ -189,20 +198,23 @@ class _UsersPageState extends State<UsersPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(onPressed: _add, icon: const Icon(Icons.person_add), label: const Text('Add user')),
+      floatingActionButton: _fab(context, Icons.person_add_alt_1_rounded, 'Add user', _add),
       body: FutureBuilder(
         future: _f,
         builder: (_, s) {
           if (s.hasError) return EmptyState(Icons.error_outline, '${s.error}');
           if (!s.hasData) return const Center(child: CircularProgressIndicator());
-          return ListView(padding: const EdgeInsets.all(16), children: [
-            Text('Users & roles', style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
+          return ListView(padding: pagePadding(context), children: [
+            const PageHeader('Users & roles', subtitle: 'Admins manage everything, operators control devices, viewers watch.'),
             for (final u in s.data as List)
               Card(
                 child: ListTile(
-                  leading: const Icon(Icons.person),
-                  title: Text(u['username']),
+                  leading: CircleAvatar(
+                    backgroundColor: context.cs.primary.withValues(alpha: 0.14),
+                    foregroundColor: context.cs.primary,
+                    child: Text(u['username'].toString().characters.first.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                  title: Text(u['username'], style: const TextStyle(fontWeight: FontWeight.w600)),
                   subtitle: Text('${u['role']} · created ${fmtTime(u['createdAt'])}'),
                   trailing: u['username'] == Api.I.username
                       ? const Text('you')
@@ -247,30 +259,41 @@ class _AuditPageState extends State<AuditPage> {
             .toList();
         return Column(children: [
           Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(children: [
-              Text('Audit log', style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(width: 16),
-              Expanded(
-                child: TextField(
-                  decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Filter'),
-                  onChanged: (v) => setState(() => _q = v.toLowerCase()),
+            padding: EdgeInsets.fromLTRB(pagePadding(context).left, pagePadding(context).top, pagePadding(context).right, 0),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const PageHeader('Audit log', subtitle: 'Every sensitive action, who did it and when.'),
+              Row(children: [
+                Expanded(
+                  child: TextField(
+                    decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: 'Filter by actor, action or target'),
+                    onChanged: (v) => setState(() => _q = v.toLowerCase()),
+                  ),
                 ),
-              ),
-              IconButton(icon: const Icon(Icons.refresh), onPressed: () => setState(() => _f = Api.I.get('/api/audit'))),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Refresh',
+                  icon: const Icon(Icons.refresh_rounded),
+                  onPressed: () => setState(() => _f = Api.I.get('/api/audit')),
+                ),
+              ]),
+              const SizedBox(height: 12),
             ]),
           ),
           Expanded(
-            child: ListView.separated(
+            child: ListView.builder(
+              padding: EdgeInsets.fromLTRB(pagePadding(context).left, 0, pagePadding(context).right, 24),
               itemCount: l.length,
-              separatorBuilder: (_, __) => const Divider(height: 1),
               itemBuilder: (_, i) {
                 final e = l[i];
-                return ListTile(
-                  dense: true,
-                  title: Text('${e['action']} · ${e['target'] ?? ''}'),
-                  subtitle: Text('${e['actor']} · ${fmtTime(e['at'])}${e['details'] != null ? '\n${e['details']}' : ''}'),
-                  isThreeLine: e['details'] != null,
+                return Card(
+                  margin: const EdgeInsets.only(bottom: 6),
+                  child: ListTile(
+                    dense: true,
+                    leading: Icon(Icons.history_rounded, color: context.cs.outline),
+                    title: Text('${e['action']} · ${e['target'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text('${e['actor']} · ${fmtTime(e['at'])}${e['details'] != null ? '\n${e['details']}' : ''}'),
+                    isThreeLine: e['details'] != null,
+                  ),
                 );
               },
             ),
@@ -308,48 +331,75 @@ class _ReportsPageState extends State<ReportsPage> {
           final sortedApps = apps.entries.toList()..sort((a, b) => (b.value as num).compareTo(a.value as num));
           final req = Map<String, dynamic>.from(r['requestsByStatus'] ?? {});
           final maxApp = sortedApps.isEmpty ? 1 : (sortedApps.first.value as num).toDouble();
-          return ListView(padding: const EdgeInsets.all(16), children: [
-            Text('Reports', style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
-            Wrap(spacing: 12, runSpacing: 12, children: [
-              for (final c in [
-                StatCard(label: 'Registered devices', value: '${r['devices']}', icon: Icons.computer),
-                StatCard(label: 'Online now', value: '${r['online']}', icon: Icons.wifi, color: Colors.green),
-                StatCard(label: 'Active alerts', value: '${r['alerts']}', icon: Icons.warning, color: Colors.red),
-                StatCard(label: 'Commands issued', value: '${r['commands']}', icon: Icons.terminal, color: Colors.indigo),
-              ])
-                SizedBox(width: 240, child: c),
-            ]),
-            const SizedBox(height: 20),
-            Text('Apps in use right now', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 8),
-            if (sortedApps.isEmpty) const Text('No online devices.'),
-            for (final e in sortedApps)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: Row(children: [
-                  SizedBox(width: 200, child: Text(e.key, overflow: TextOverflow.ellipsis)),
-                  Expanded(
-                    child: LinearProgressIndicator(value: (e.value as num) / maxApp, minHeight: 14, borderRadius: BorderRadius.circular(6)),
-                  ),
-                  SizedBox(width: 50, child: Text('  ${e.value} PC')),
+          final pal = context.pal;
+          return ListView(padding: pagePadding(context), children: [
+            const PageHeader('Reports', subtitle: 'A snapshot of your fleet.'),
+            LayoutBuilder(builder: (context, c) {
+              final cols = c.maxWidth > 1000 ? 4 : 2;
+              final w = (c.maxWidth - (cols - 1) * 12) / cols;
+              final cards = [
+                StatCard(label: 'Registered devices', value: '${r['devices']}', icon: Icons.computer_rounded),
+                StatCard(label: 'Online now', value: '${r['online']}', icon: Icons.wifi_rounded, color: pal.success),
+                StatCard(label: 'Active alerts', value: '${r['alerts']}', icon: Icons.warning_amber_rounded, color: pal.danger),
+                StatCard(label: 'Commands issued', value: '${r['commands']}', icon: Icons.terminal_rounded, color: pal.accent),
+              ];
+              return Wrap(spacing: 12, runSpacing: 12, children: [
+                for (var i = 0; i < cards.length; i++) SizedBox(width: w, child: FadeSlideIn(delay: FadeSlideIn.stagger(i, stepMs: 60), child: cards[i])),
+              ]);
+            }),
+            const SizedBox(height: 24),
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Apps in use right now', style: context.tt.titleMedium),
+                  const SizedBox(height: 12),
+                  if (sortedApps.isEmpty) Text('No online devices.', style: TextStyle(color: context.cs.onSurfaceVariant)),
+                  for (final e in sortedApps)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 5),
+                      child: Row(children: [
+                        SizedBox(width: 180, child: Text(e.key, overflow: TextOverflow.ellipsis)),
+                        Expanded(child: _GrowBar(value: (e.value as num).toDouble() / maxApp)),
+                        SizedBox(width: 60, child: Text('${e.value} PC', textAlign: TextAlign.end, style: const TextStyle(fontWeight: FontWeight.w600))),
+                      ]),
+                    ),
                 ]),
               ),
-            const SizedBox(height: 20),
-            Text('Software requests by status', style: Theme.of(context).textTheme.titleMedium),
+            ),
+            const SizedBox(height: 16),
+            Card(
+              margin: EdgeInsets.zero,
+              child: Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Software requests by status', style: context.tt.titleMedium),
+                  const SizedBox(height: 12),
+                  Wrap(spacing: 10, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    for (final e in req.entries)
+                      Row(mainAxisSize: MainAxisSize.min, children: [
+                        StatusChip(e.key),
+                        const SizedBox(width: 6),
+                        Text('${e.value}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                      ]),
+                    if (req.isEmpty) Text('No requests yet.', style: TextStyle(color: context.cs.onSurfaceVariant)),
+                  ]),
+                ]),
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text('Devices', style: context.tt.titleMedium),
             const SizedBox(height: 8),
-            Wrap(spacing: 8, children: [
-              for (final e in req.entries) Chip(avatar: StatusChip(e.key), label: Text('${e.value}')),
-              if (req.isEmpty) const Text('No requests yet.'),
-            ]),
-            const SizedBox(height: 20),
-            Text('Devices', style: Theme.of(context).textTheme.titleMedium),
             for (final d in Live.I.sortedDevices)
-              ListTile(
-                dense: true,
-                title: Text(deviceLabel(d)),
-                subtitle: Text('${d['lab']} · ${d['ip'] ?? '-'} · last seen ${fmtTime(d['lastSeen'])}'),
-                trailing: StatusDot(d['online'] == true),
+              Card(
+                margin: const EdgeInsets.only(bottom: 6),
+                child: ListTile(
+                  dense: true,
+                  title: Text(deviceLabel(d), style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('${d['lab']} · ${d['ip'] ?? '-'} · last seen ${fmtTime(d['lastSeen'])}'),
+                  trailing: StatusDot(d['online'] == true),
+                ),
               ),
           ]);
         },
@@ -358,6 +408,49 @@ class _ReportsPageState extends State<ReportsPage> {
   }
 }
 
+/// Horizontal bar that grows to its value on first paint.
+class _GrowBar extends StatelessWidget {
+  final double value;
+  const _GrowBar({required this.value});
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: TweenAnimationBuilder<double>(
+          tween: Tween(begin: 0, end: value.clamp(0.0, 1.0)),
+          duration: kSlow,
+          curve: kEase,
+          builder: (_, v, _) => LinearProgressIndicator(value: v, minHeight: 12, color: context.cs.primary, backgroundColor: context.cs.outlineVariant),
+        ),
+      );
+}
+
+/// Picks a recognisable icon from the package name / category (no network icon lookups needed).
+IconData _catalogIcon(Map i) {
+  final t = '${i['name']} ${i['wingetId']} ${i['category']}'.toLowerCase();
+  bool has(List<String> k) => k.any(t.contains);
+  if (has(['python'])) return Icons.data_object_rounded;
+  if (has(['java', 'jdk', 'temurin'])) return Icons.coffee_rounded;
+  if (has(['git'])) return Icons.merge_type_rounded;
+  if (has(['node', 'npm'])) return Icons.hexagon_outlined;
+  if (has(['chrome', 'firefox', 'edge', 'browser'])) return Icons.public_rounded;
+  if (has(['pycharm', 'intellij', 'studio', 'code', 'ide', 'eclipse', 'netbeans'])) return Icons.code_rounded;
+  if (has(['compiler', 'gcc', 'mingw', 'cmake'])) return Icons.build_circle_outlined;
+  if (has(['office', 'libre', 'word', 'excel'])) return Icons.description_outlined;
+  if (has(['zip', '7z', 'rar'])) return Icons.folder_zip_outlined;
+  if (has(['vlc', 'media', 'video'])) return Icons.play_circle_outline_rounded;
+  if (has(['pdf', 'reader'])) return Icons.picture_as_pdf_outlined;
+  if (has(['database', 'sql', 'mongo', 'postgres'])) return Icons.storage_rounded;
+  return Icons.apps_rounded;
+}
+
+/// Extended FAB on roomy screens, compact round one on phones so it never hides list rows.
+Widget _fab(BuildContext context, IconData icon, String label, VoidCallback onTap) {
+  final narrow = MediaQuery.sizeOf(context).width < 700;
+  return narrow
+      ? FloatingActionButton(onPressed: onTap, tooltip: label, child: Icon(icon))
+      : FloatingActionButton.extended(onPressed: onTap, icon: Icon(icon), label: Text(label));
+}
 
 /// Host resource usage (CPU / RAM / swap / disk), admin only. Auto-refreshes every 5 s.
 class ServerPage extends StatefulWidget {
@@ -429,3 +522,4 @@ class _ServerPageState extends State<ServerPage> {
     ]);
   }
 }
+

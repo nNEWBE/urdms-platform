@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../core/live.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 /// Live remote screen over WebRTC (peer-to-peer). In control mode, mouse/touch/keyboard
@@ -350,112 +351,215 @@ class _RemotePageState extends State<RemotePage> {
     final d = Live.I.devices[widget.deviceId];
     final title = d == null ? 'Device ${widget.deviceId}' : deviceLabel(d);
     final mobile = MediaQuery.sizeOf(context).width < 700;
+    final p = context.pal;
+    final statusColor = _ended ? p.danger : (_connected ? p.success : p.warning);
+    const barBg = Color(0xFF0A0D14);
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
+        backgroundColor: barBg,
+        foregroundColor: Colors.white,
+        iconTheme: const IconThemeData(color: Colors.white),
+        titleSpacing: 0,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(title, overflow: TextOverflow.ellipsis),
-          Text(_stats.isNotEmpty && _connected ? '$_state · $_stats' : _state, style: const TextStyle(fontSize: 12)),
+          Text(title, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
+          Row(children: [
+            AnimatedSwitcher(duration: kMed, child: PulseDot(key: ValueKey(statusColor), color: statusColor, size: 7, pulse: !_ended)),
+            Flexible(
+              child: AnimatedSwitcher(
+                duration: kMed,
+                child: Text(
+                  _stats.isNotEmpty && _connected ? '$_state · $_stats' : _state,
+                  key: ValueKey(_state),
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.7), fontWeight: FontWeight.w500),
+                ),
+              ),
+            ),
+          ]),
         ]),
         actions: [
           if (widget.control)
             IconButton(
               tooltip: _control ? 'Switch to view only' : 'Enable control',
-              icon: Icon(_control ? Icons.mouse : Icons.visibility),
+              isSelected: _control,
+              style: IconButton.styleFrom(foregroundColor: Colors.white, backgroundColor: _control ? p.info.withValues(alpha: 0.3) : null),
+              icon: Icon(_control ? Icons.mouse_rounded : Icons.visibility_rounded),
               onPressed: () => setState(() => _control = !_control),
             ),
-          if (_control) ...[
-            IconButton(tooltip: 'Send my clipboard', icon: const Icon(Icons.content_paste_go), onPressed: _sendClipboard),
+          if (_control && !mobile) ...[
+            IconButton(tooltip: 'Send my clipboard', icon: const Icon(Icons.content_paste_go_rounded), onPressed: _sendClipboard),
             IconButton(
               tooltip: 'Keyboard',
-              icon: Icon(_showKeyboard ? Icons.keyboard_hide : Icons.keyboard),
+              icon: Icon(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded),
               onPressed: () => setState(() => _showKeyboard = !_showKeyboard),
             ),
-            PopupMenuButton<String>(
-              tooltip: 'Special keys',
-              icon: const Icon(Icons.keyboard_command_key),
-              onSelected: (k) => _send({'t': 'special', 'k': k}),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'win', child: Text('Windows key')),
-                PopupMenuItem(value: 'alt_tab', child: Text('Alt + Tab')),
-                PopupMenuItem(value: 'task_manager', child: Text('Task Manager (Ctrl+Shift+Esc)')),
-                PopupMenuItem(value: 'show_desktop', child: Text('Show desktop (Win+D)')),
-                PopupMenuItem(value: 'esc', child: Text('Esc')),
-                PopupMenuItem(value: 'enter', child: Text('Enter')),
-                PopupMenuItem(value: 'copy', child: Text('Ctrl + C')),
-                PopupMenuItem(value: 'paste', child: Text('Ctrl + V')),
-              ],
-            ),
+            _specialKeys(),
           ],
-          IconButton(tooltip: 'End session', icon: const Icon(Icons.call_end, color: Colors.redAccent), onPressed: () => Navigator.pop(context)),
+          Padding(
+            padding: const EdgeInsets.only(left: 4, right: 10),
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(backgroundColor: p.danger, foregroundColor: Colors.white, minimumSize: const Size(0, 38), padding: const EdgeInsets.symmetric(horizontal: 12)),
+              onPressed: () => Navigator.pop(context),
+              icon: const Icon(Icons.call_end_rounded, size: 18),
+              label: Text(mobile ? 'End' : 'End session'),
+            ),
+          ),
         ],
       ),
-      body: Column(children: [
-        Expanded(
-          child: LayoutBuilder(builder: (context, c) {
-            final box = Size(c.maxWidth, c.maxHeight);
-            return Focus(
-              focusNode: _focus,
-              autofocus: true,
-              onKeyEvent: _onKey,
-              child: MouseRegion(
-                cursor: _control ? SystemMouseCursors.precise : SystemMouseCursors.basic,
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: (e) => _onDown(e, box),
-                  onPointerMove: (e) => _onMove(e, box),
-                  onPointerHover: (e) => _onMove(e, box),
-                  onPointerUp: (e) => _onUp(e, box),
-                  onPointerCancel: (e) => _onUp(e, box),
-                  onPointerSignal: _onSignalEvent,
-                  child: Stack(fit: StackFit.expand, children: [
-                    RTCVideoView(_renderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain),
-                    if (!_connected)
-                      Center(
-                        child: Column(mainAxisSize: MainAxisSize.min, children: [
-                          if (!_ended) const CircularProgressIndicator(),
-                          const SizedBox(height: 16),
-                          Text(_state, style: const TextStyle(color: Colors.white70), textAlign: TextAlign.center),
-                        ]),
+      body: Stack(children: [
+        Column(children: [
+          Expanded(
+            child: LayoutBuilder(builder: (context, c) {
+              final box = Size(c.maxWidth, c.maxHeight);
+              return Focus(
+                focusNode: _focus,
+                autofocus: true,
+                onKeyEvent: _onKey,
+                child: MouseRegion(
+                  cursor: _control ? SystemMouseCursors.precise : SystemMouseCursors.basic,
+                  child: Listener(
+                    behavior: HitTestBehavior.opaque,
+                    onPointerDown: (e) => _onDown(e, box),
+                    onPointerMove: (e) => _onMove(e, box),
+                    onPointerHover: (e) => _onMove(e, box),
+                    onPointerUp: (e) => _onUp(e, box),
+                    onPointerCancel: (e) => _onUp(e, box),
+                    onPointerSignal: _onSignalEvent,
+                    child: Stack(fit: StackFit.expand, children: [
+                      RTCVideoView(_renderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain),
+                      IgnorePointer(
+                        child: AnimatedSwitcher(
+                          duration: kMed,
+                          child: _connected ? const SizedBox.shrink() : _ConnectingCard(state: _state, ended: _ended),
+                        ),
                       ),
-                  ]),
-                ),
-              ),
-            );
-          }),
-        ),
-        if (_control && (mobile || _showKeyboard))
-          Container(
-            color: Theme.of(context).colorScheme.surface,
-            padding: const EdgeInsets.all(6),
-            child: Row(children: [
-              IconButton(
-                tooltip: 'Next tap is a right-click',
-                isSelected: _rightClickNext,
-                icon: const Icon(Icons.ads_click),
-                onPressed: () => setState(() => _rightClickNext = !_rightClickNext),
-              ),
-              if (_showKeyboard)
-                Expanded(
-                  child: TextField(
-                    controller: _textCtl,
-                    autofocus: true,
-                    decoration: const InputDecoration(hintText: 'Type here to send text to the PC'),
-                    onChanged: _onTextChanged,
-                    onSubmitted: (_) {
-                      _send({'t': 'special', 'k': 'enter'});
-                      _textCtl.clear();
-                      _lastText = '';
-                    },
+                    ]),
                   ),
-                )
-              else
-                const Expanded(child: Text('Tap = click · two fingers = scroll', style: TextStyle(fontSize: 12))),
-              IconButton(icon: const Icon(Icons.backspace_outlined), onPressed: () => _send({'t': 'special', 'k': 'backspace'})),
-              IconButton(icon: const Icon(Icons.keyboard_return), onPressed: () => _send({'t': 'special', 'k': 'enter'})),
+                ),
+              );
+            }),
+          ),
+          if (_control && _showKeyboard && !mobile) _keyboardBar(),
+          if (_control && mobile) _mobileDock(),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _specialKeys() => PopupMenuButton<String>(
+        tooltip: 'Special keys',
+        icon: const Icon(Icons.keyboard_command_key_rounded),
+        onSelected: (k) => _send({'t': 'special', 'k': k}),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: 'win', child: Text('Windows key')),
+          PopupMenuItem(value: 'alt_tab', child: Text('Alt + Tab')),
+          PopupMenuItem(value: 'task_manager', child: Text('Task Manager (Ctrl+Shift+Esc)')),
+          PopupMenuItem(value: 'show_desktop', child: Text('Show desktop (Win+D)')),
+          PopupMenuItem(value: 'esc', child: Text('Esc')),
+          PopupMenuItem(value: 'enter', child: Text('Enter')),
+          PopupMenuItem(value: 'copy', child: Text('Ctrl + C')),
+          PopupMenuItem(value: 'paste', child: Text('Ctrl + V')),
+        ],
+      );
+
+  Widget _keyboardField() => TextField(
+        controller: _textCtl,
+        autofocus: true,
+        decoration: const InputDecoration(hintText: 'Type here to send text to the PC'),
+        onChanged: _onTextChanged,
+        onSubmitted: (_) {
+          _send({'t': 'special', 'k': 'enter'});
+          _textCtl.clear();
+          _lastText = '';
+        },
+      );
+
+  Widget _keyboardBar() => Container(
+        color: const Color(0xFF0A0D14),
+        padding: const EdgeInsets.all(10),
+        child: SafeArea(top: false, child: _keyboardField()),
+      );
+
+  /// Touch-friendly floating control dock for phones.
+  Widget _mobileDock() {
+    final cs = context.cs;
+    Widget btn(IconData icon, String tip, VoidCallback onTap, {bool on = false}) => IconButton(
+          tooltip: tip,
+          isSelected: on,
+          style: IconButton.styleFrom(
+            minimumSize: const Size(46, 46),
+            backgroundColor: on ? cs.primary : Colors.transparent,
+            foregroundColor: on ? cs.onPrimary : Colors.white,
+          ),
+          icon: Icon(icon),
+          onPressed: onTap,
+        );
+    return Container(
+      color: Colors.black,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+      child: SafeArea(
+        top: false,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          AnimatedSize(
+            duration: kMed,
+            curve: kEase,
+            child: _showKeyboard
+                ? Padding(padding: const EdgeInsets.only(bottom: 8), child: _keyboardField())
+                : const SizedBox(width: double.infinity),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            decoration: BoxDecoration(color: const Color(0xFF171D2D), borderRadius: BorderRadius.circular(28), border: Border.all(color: const Color(0xFF2A3350))),
+            child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              btn(Icons.ads_click_rounded, 'Next tap is a right-click', () => setState(() => _rightClickNext = !_rightClickNext), on: _rightClickNext),
+              btn(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded, 'Keyboard', () => setState(() => _showKeyboard = !_showKeyboard), on: _showKeyboard),
+              btn(Icons.backspace_outlined, 'Backspace', () => _send({'t': 'special', 'k': 'backspace'})),
+              btn(Icons.keyboard_return_rounded, 'Enter', () => _send({'t': 'special', 'k': 'enter'})),
+              btn(Icons.content_paste_go_rounded, 'Send my clipboard', _sendClipboard),
+              Theme(
+                data: Theme.of(context).copyWith(iconTheme: const IconThemeData(color: Colors.white)),
+                child: _specialKeys(),
+              ),
             ]),
           ),
-      ]),
+          const SizedBox(height: 4),
+          Text('Tap = click · two fingers = scroll', style: TextStyle(fontSize: 11, color: Colors.white.withValues(alpha: 0.45))),
+        ]),
+      ),
+    );
+  }
+}
+
+class _ConnectingCard extends StatelessWidget {
+  final String state;
+  final bool ended;
+  const _ConnectingCard({required this.state, required this.ended});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.pal;
+    final c = ended ? p.danger : context.cs.primary;
+    return Center(
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 360),
+        margin: const EdgeInsets.all(24),
+        padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+        decoration: BoxDecoration(
+          color: const Color(0xFF111622).withValues(alpha: 0.92),
+          borderRadius: BorderRadius.circular(Radii.xl),
+          border: Border.all(color: const Color(0xFF2A3350)),
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ended
+              ? Icon(Icons.link_off_rounded, size: 44, color: c)
+              : SizedBox(height: 60, child: PulseDot(color: c, size: 26)),
+          const SizedBox(height: 14),
+          Text(ended ? 'Session ended' : 'Connecting', style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 6),
+          Text(state, textAlign: TextAlign.center, style: TextStyle(color: Colors.white.withValues(alpha: 0.65), height: 1.4)),
+        ]),
+      ),
     );
   }
 }

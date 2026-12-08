@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
+import 'theme.dart';
 
 void toast(BuildContext context, String msg, {bool error = false}) {
   final m = ScaffoldMessenger.maybeOf(context);
@@ -78,22 +79,33 @@ class StatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final c = color ?? cs.primary;
+    final c = color ?? context.cs.primary;
+    final n = int.tryParse(value);
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Row(children: [
-          CircleAvatar(backgroundColor: c.withValues(alpha: 0.15), child: Icon(icon, color: c)),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(value, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w600)),
-              Text(label, style: TextStyle(color: cs.onSurfaceVariant), overflow: TextOverflow.ellipsis),
-            ]),
-          ),
-        ]),
-      ),
+      margin: EdgeInsets.zero,
+      child: LayoutBuilder(builder: (context, box) {
+        final compact = box.maxWidth < 190;
+        final style = (compact ? context.tt.headlineSmall : context.tt.headlineMedium)?.copyWith(height: 1.1);
+        return Padding(
+          padding: EdgeInsets.all(compact ? 12 : 16),
+          child: Row(children: [
+            Container(
+              width: compact ? 38 : 46,
+              height: compact ? 38 : 46,
+              decoration: BoxDecoration(color: c.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(Radii.md)),
+              child: Icon(icon, color: c, size: compact ? 20 : 24),
+            ),
+            SizedBox(width: compact ? 10 : 14),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                n != null ? AnimatedCount(n, style: style) : Text(value, style: style, overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 2),
+                Text(label, style: TextStyle(color: context.cs.onSurfaceVariant, fontSize: compact ? 12 : 13), overflow: TextOverflow.ellipsis),
+              ]),
+            ),
+          ]),
+        );
+      }),
     );
   }
 }
@@ -104,10 +116,10 @@ class StatusDot extends StatelessWidget {
   const StatusDot(this.online, {super.key, this.size = 10});
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(shape: BoxShape.circle, color: online ? Colors.green : Colors.grey),
+  Widget build(BuildContext context) => PulseDot(
+        color: online ? context.pal.success : context.cs.outline.withValues(alpha: 0.6),
+        size: size * 0.8,
+        pulse: online,
       );
 }
 
@@ -117,20 +129,25 @@ class StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.pal;
     final c = switch (status) {
-      'PENDING' => Colors.orange,
-      'APPROVED' => Colors.blue,
-      'REJECTED' => Colors.red,
-      'COMPLETED' => Colors.green,
-      'OK' => Colors.green,
-      'FAILED' => Colors.red,
-      'OFFLINE' => Colors.grey,
-      _ => Colors.blueGrey,
+      'PENDING' => p.warning,
+      'APPROVED' => p.info,
+      'REJECTED' => p.danger,
+      'COMPLETED' => p.success,
+      'OK' => p.success,
+      'FAILED' => p.danger,
+      'OFFLINE' => context.cs.outline,
+      _ => p.accent,
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(color: c.withValues(alpha: 0.15), borderRadius: BorderRadius.circular(20)),
-      child: Text(status, style: TextStyle(color: c, fontSize: 12, fontWeight: FontWeight.w600)),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(color: c.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(20)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Container(width: 6, height: 6, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+        const SizedBox(width: 6),
+        Text(status[0] + status.substring(1).toLowerCase(), style: TextStyle(color: c, fontSize: 12, fontWeight: FontWeight.w700)),
+      ]),
     );
   }
 }
@@ -142,15 +159,89 @@ class EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: 48, color: Theme.of(context).colorScheme.outline),
-            const SizedBox(height: 12),
-            Text(text, textAlign: TextAlign.center, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-          ]),
+        child: FadeSlideIn(
+          child: Padding(
+            padding: const EdgeInsets.all(32),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 84,
+                height: 84,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [context.cs.primary.withValues(alpha: 0.18), context.pal.accent.withValues(alpha: 0.10)],
+                  ),
+                ),
+                child: Icon(icon, size: 38, color: context.cs.primary),
+              ),
+              const SizedBox(height: 18),
+              Text(text, textAlign: TextAlign.center, style: TextStyle(color: context.cs.onSurfaceVariant, height: 1.5)),
+            ]),
+          ),
         ),
       );
+}
+
+/// Page title with optional subtitle and trailing actions. The title is hidden on phones, where the top bar shows it.
+class PageHeader extends StatelessWidget {
+  final String title;
+  final String? subtitle;
+  final List<Widget> actions;
+  const PageHeader(this.title, {super.key, this.subtitle, this.actions = const []});
+
+  @override
+  Widget build(BuildContext context) {
+    final narrow = MediaQuery.sizeOf(context).width < 700;
+    final text = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (!narrow) Text(title, style: context.tt.headlineSmall),
+      if (subtitle != null)
+        Padding(
+          padding: EdgeInsets.only(top: narrow ? 0 : 2),
+          child: Text(subtitle!, style: TextStyle(color: context.cs.onSurfaceVariant, fontSize: narrow ? 14 : 14)),
+        ),
+    ]);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          runSpacing: 12,
+          spacing: 16,
+          children: [text, if (actions.isNotEmpty) Wrap(spacing: 8, runSpacing: 8, children: actions)],
+        ),
+      ),
+    );
+  }
+}
+
+/// Thin animated usage bar (CPU / RAM). Colour shifts as it fills.
+class MiniBar extends StatelessWidget {
+  final double value;
+  final double height;
+  const MiniBar(this.value, {super.key, this.height = 6});
+
+  @override
+  Widget build(BuildContext context) {
+    final v = value.clamp(0.0, 1.0);
+    final p = context.pal;
+    final c = v > 0.9 ? p.danger : (v > 0.7 ? p.warning : p.success);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(height),
+      child: TweenAnimationBuilder<double>(
+        tween: Tween(end: v),
+        duration: kSlow,
+        curve: kEase,
+        builder: (_, x, _) => Stack(children: [
+          Container(height: height, color: context.cs.outlineVariant),
+          FractionallySizedBox(widthFactor: x, child: Container(height: height, color: c)),
+        ]),
+      ),
+    );
+  }
 }
 
 String fmtTime(dynamic iso) {
@@ -159,4 +250,10 @@ String fmtTime(dynamic iso) {
   if (t == null) return iso.toString();
   String two(int n) => n.toString().padLeft(2, '0');
   return '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}';
+}
+
+/// Consistent outer padding for scrolling pages: roomier on desktop, tight on phones.
+EdgeInsets pagePadding(BuildContext context) {
+  final narrow = MediaQuery.sizeOf(context).width < 700;
+  return narrow ? const EdgeInsets.fromLTRB(16, 4, 16, 24) : const EdgeInsets.fromLTRB(28, 28, 28, 32);
 }

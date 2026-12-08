@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/live.dart';
 import 'remote_page.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 /// Device details: live stats, remote actions, installed apps (install/uninstall),
@@ -103,11 +104,11 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
         final actions = Wrap(spacing: 8, runSpacing: 8, children: [
           FilledButton.icon(
             onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false))) : null,
-            icon: const Icon(Icons.visibility),
+            icon: const Icon(Icons.visibility_rounded),
             label: const Text('View screen'),
           ),
           if (Api.I.isOperator)
-            FilledButton.icon(
+            FilledButton.tonalIcon(
               onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: true))) : null,
               icon: const Icon(Icons.mouse),
               label: const Text('Remote control'),
@@ -118,11 +119,13 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
           ],
           if (Api.I.isAdmin) ...[
             OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: context.pal.danger, side: BorderSide(color: context.pal.danger.withValues(alpha: 0.5))),
               onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)} in 30 seconds? Unsaved work will be lost.', danger: true) : null,
-              icon: const Icon(Icons.restart_alt), label: const Text('Restart')),
+              icon: const Icon(Icons.restart_alt_rounded), label: const Text('Restart')),
             OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(foregroundColor: context.pal.danger, side: BorderSide(color: context.pal.danger.withValues(alpha: 0.5))),
               onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null,
-              icon: const Icon(Icons.power_settings_new), label: const Text('Shut down')),
+              icon: const Icon(Icons.power_settings_new_rounded), label: const Text('Shut down')),
           ],
           if (Api.I.isOperator)
             OutlinedButton.icon(onPressed: online ? () => _cmd('cancel_shutdown') : null, icon: const Icon(Icons.cancel_schedule_send), label: const Text('Cancel shutdown')),
@@ -130,18 +133,18 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
 
         return Scaffold(
           appBar: AppBar(
-            title: Row(children: [StatusDot(online), const SizedBox(width: 8), Flexible(child: Text(deviceLabel(d)))]),
+            title: Row(children: [Flexible(child: Text(deviceLabel(d), overflow: TextOverflow.ellipsis)), const SizedBox(width: 6), StatusDot(online)]),
             actions: [
               if (Api.I.isAdmin) IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit), onPressed: () => _edit(d)),
               if (Api.I.isAdmin) IconButton(tooltip: 'Revoke', icon: const Icon(Icons.delete_outline), onPressed: () => _revoke(d)),
             ],
           ),
           body: NestedScrollView(
-            headerSliverBuilder: (_, __) => [
+            headerSliverBuilder: (_, _) => [
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: wide
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: FadeSlideIn(child: wide
                       ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           SizedBox(width: 420, child: _Thumb(id: id, online: online)),
                           const SizedBox(width: 16),
@@ -149,7 +152,7 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
                         ])
                       : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                           _Thumb(id: id, online: online), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
-                        ]),
+                        ])),
                 ),
               ),
               SliverToBoxAdapter(
@@ -178,20 +181,33 @@ class _Thumb extends StatelessWidget {
   const _Thumb({required this.id, required this.online});
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-        borderRadius: BorderRadius.circular(12),
+  Widget build(BuildContext context) => Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(Radii.lg),
+          border: Border.all(color: context.cs.outlineVariant),
+        ),
+        clipBehavior: Clip.antiAlias,
         child: AspectRatio(
           aspectRatio: 16 / 9,
           child: Container(
-            color: Colors.black,
+            color: const Color(0xFF05070C),
             child: online
                 ? ValueListenableBuilder<Uint8List?>(
                     valueListenable: Live.I.thumb(id),
-                    builder: (_, img, __) => img == null
-                        ? const Center(child: CircularProgressIndicator())
-                        : Image.memory(img, fit: BoxFit.contain, gaplessPlayback: true),
+                    builder: (_, img, _) => AnimatedSwitcher(
+                      duration: kMed,
+                      child: img == null
+                          ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero)
+                          : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
+                    ),
                   )
-                : const Center(child: Text('Offline', style: TextStyle(color: Colors.white54))),
+                : Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.power_settings_new_rounded, color: Colors.white.withValues(alpha: 0.3), size: 34),
+                      const SizedBox(height: 6),
+                      Text('Offline', style: TextStyle(color: Colors.white.withValues(alpha: 0.4))),
+                    ]),
+                  ),
           ),
         ),
       );
@@ -218,44 +234,55 @@ class _InfoPanel extends StatelessWidget {
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (d['alert'] != null)
-        Card(
-          color: Colors.red.withValues(alpha: 0.12),
-          child: ListTile(leading: const Icon(Icons.warning, color: Colors.red), title: Text(d['alert'])),
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: context.pal.danger.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(Radii.md),
+            border: Border.all(color: context.pal.danger.withValues(alpha: 0.4)),
+          ),
+          child: Row(children: [
+            Icon(Icons.warning_amber_rounded, color: context.pal.danger),
+            const SizedBox(width: 10),
+            Expanded(child: Text('${d['alert']}', style: const TextStyle(fontWeight: FontWeight.w600))),
+          ]),
         ),
-      if (d['online'] == true) ...[
-        _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
-        _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
-        const SizedBox(height: 8),
-      ],
-      Table(
-        columnWidths: const {0: IntrinsicColumnWidth()},
-        children: [
-          for (final r in rows)
-            TableRow(children: [
-              Padding(padding: const EdgeInsets.fromLTRB(0, 3, 16, 3), child: Text(r[0], style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))),
-              Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: SelectableText(r[1])),
-            ]),
-        ],
+      Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (d['online'] == true) ...[
+              _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
+              _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
+              const SizedBox(height: 10),
+              const Divider(),
+              const SizedBox(height: 8),
+            ],
+            Table(
+              columnWidths: const {0: IntrinsicColumnWidth()},
+              children: [
+                for (final r in rows)
+                  TableRow(children: [
+                    Padding(padding: const EdgeInsets.fromLTRB(0, 4, 20, 4), child: Text(r[0], style: TextStyle(color: context.cs.onSurfaceVariant))),
+                    Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: SelectableText(r[1], style: const TextStyle(fontWeight: FontWeight.w500))),
+                  ]),
+              ],
+            ),
+          ]),
+        ),
       ),
     ]);
   }
 
   Widget _bar(BuildContext context, String label, double v, String text) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(vertical: 5),
         child: Row(children: [
-          SizedBox(width: 40, child: Text(label)),
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: LinearProgressIndicator(
-                value: v.clamp(0, 1),
-                minHeight: 10,
-                color: v > 0.9 ? Colors.red : (v > 0.7 ? Colors.orange : Colors.green),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          SizedBox(width: 140, child: Text(text, style: const TextStyle(fontSize: 12))),
+          SizedBox(width: 44, child: Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: context.cs.onSurfaceVariant))),
+          Expanded(child: MiniBar(v, height: 9)),
+          const SizedBox(width: 12),
+          SizedBox(width: 128, child: Text(text, textAlign: TextAlign.end, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
         ]),
       );
 }
@@ -364,10 +391,11 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
         child: _apps == null
             ? const EmptyState(Icons.apps, 'Scan the PC to list installed applications\n(from the Windows registry).')
             : ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 itemCount: apps.length,
                 itemBuilder: (_, i) {
                   final a = apps[i];
-                  return ListTile(
+                  return Card(margin: const EdgeInsets.only(bottom: 6), child: ListTile(
                     dense: true,
                     leading: const Icon(Icons.inventory_2_outlined),
                     title: Text('${a['name']}'),
@@ -375,11 +403,11 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
                     trailing: Api.I.isAdmin
                         ? IconButton(
                             tooltip: 'Uninstall',
-                            icon: const Icon(Icons.delete_forever, color: Colors.red),
+                            icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
                             onPressed: widget.online ? () => _uninstall(a) : null,
                           )
                         : null,
-                  );
+                  ));
                 },
               ),
       ),
@@ -446,17 +474,18 @@ class _ProcessesTabState extends State<_ProcessesTab> with AutomaticKeepAliveCli
         child: _procs == null
             ? const EmptyState(Icons.memory, 'Load the running processes (top 100 by memory).')
             : ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 itemCount: _procs!.length,
                 itemBuilder: (_, i) {
                   final p = _procs![i];
-                  return ListTile(
+                  return Card(margin: const EdgeInsets.only(bottom: 6), child: ListTile(
                     dense: true,
                     title: Text('${p['name']}'),
                     subtitle: Text('PID ${p['pid']} · ${p['memoryMb']} MB · ${p['user'] ?? ''}'),
                     trailing: Api.I.isOperator
-                        ? IconButton(icon: const Icon(Icons.close, color: Colors.red), tooltip: 'End process', onPressed: () => _kill(p))
+                        ? IconButton(icon: Icon(Icons.close_rounded, color: context.pal.danger), tooltip: 'End process', onPressed: () => _kill(p))
                         : null,
-                  );
+                  ));
                 },
               ),
       ),
@@ -492,11 +521,14 @@ class _HistoryTabState extends State<_HistoryTab> {
           final l = s.data as List;
           if (l.isEmpty) return ListView(children: const [EmptyState(Icons.history, 'No commands yet.')]);
           return ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
             itemCount: l.length,
             itemBuilder: (_, i) {
               final c = l[i];
               final out = (c['output'] ?? '').toString();
-              return ExpansionTile(
+              return Card(clipBehavior: Clip.antiAlias, margin: const EdgeInsets.only(bottom: 6), child: ExpansionTile(
+                shape: const Border(),
+                collapsedShape: const Border(),
                 leading: StatusChip(c['status']),
                 title: Text('${c['action']}  ${c['argsJson'] == '{}' ? '' : c['argsJson']}'),
                 subtitle: Text('${c['requestedBy']} · ${fmtTime(c['createdAt'])}'),
@@ -508,7 +540,7 @@ class _HistoryTabState extends State<_HistoryTab> {
                           style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
                     ),
                 ],
-              );
+              ));
             },
           );
         },

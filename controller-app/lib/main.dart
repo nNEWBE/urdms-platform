@@ -5,6 +5,7 @@ import 'core/api.dart';
 import 'core/live.dart';
 import 'ui/login_page.dart';
 import 'ui/shell.dart';
+import 'ui/theme.dart';
 
 final themeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
 
@@ -25,35 +26,21 @@ Future<void> setTheme(ThemeMode m) async {
 class UrdmsApp extends StatelessWidget {
   const UrdmsApp({super.key});
 
-  ThemeData _theme(Brightness b) {
-    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF2F6FED), brightness: b);
-    return ThemeData(
-      colorScheme: scheme,
-      useMaterial3: true,
-      cardTheme: CardThemeData(
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-        ),
-      ),
-      inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder(), isDense: true),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: themeMode,
-      builder: (_, mode, __) => MaterialApp(
+      builder: (_, mode, _) => MaterialApp(
         title: 'URDMS Console',
         debugShowCheckedModeBanner: false,
         themeMode: mode,
-        theme: _theme(Brightness.light),
-        darkTheme: _theme(Brightness.dark),
+        theme: buildTheme(Brightness.light),
+        darkTheme: buildTheme(Brightness.dark),
+        themeAnimationDuration: kMed,
+        themeAnimationCurve: kEase,
         home: ListenableBuilder(
           listenable: Api.I,
-          builder: (_, __) {
+          builder: (_, _) {
             if (Api.I.loggedIn) {
               Live.I.connect();
               return const Shell();

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/live.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 /// Student software requests: approve / reject / reply / install from catalog / complete.
@@ -105,10 +106,16 @@ class _RequestsPageState extends State<RequestsPage> {
 
   @override
   Widget build(BuildContext context) {
+    final pad = pagePadding(context);
     return Column(children: [
       Padding(
-        padding: const EdgeInsets.all(16),
-        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        padding: EdgeInsets.fromLTRB(pad.left, pad.top, pad.right, 12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          PageHeader('Requests', subtitle: _items.isEmpty ? 'Student software requests' : '${_items.length} shown'),
+          Wrap(spacing: 8, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
           for (final s in ['PENDING', 'APPROVED', 'REJECTED', 'COMPLETED', 'ALL'])
             ChoiceChip(
               label: Text(s[0] + s.substring(1).toLowerCase()),
@@ -118,10 +125,12 @@ class _RequestsPageState extends State<RequestsPage> {
                 _load();
               },
             ),
+            ]),
+          ),
           SizedBox(
-            width: 260,
+            width: MediaQuery.sizeOf(context).width < 700 ? double.infinity : 260,
             child: TextField(
-              decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'PC ID / name, software, student'),
+              decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded), hintText: 'PC ID / name, software, student'),
               onChanged: (v) {
                 _q = v.trim();
                 _debounce?.cancel();
@@ -129,26 +138,32 @@ class _RequestsPageState extends State<RequestsPage> {
               },
             ),
           ),
+          ]),
         ]),
       ),
       Expanded(
         child: _loading
             ? const Center(child: CircularProgressIndicator())
             : _items.isEmpty
-                ? const EmptyState(Icons.inbox, 'No requests here.\nStudents send requests from the agent tray icon.')
+                ? const EmptyState(Icons.inbox_rounded, 'No requests here.\nStudents send requests from the agent tray icon.')
                 : RefreshIndicator(
                     onRefresh: _load,
                     child: ListView.builder(
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      padding: EdgeInsets.fromLTRB(pad.left, 0, pad.right, 24),
                       itemCount: _items.length,
                       itemBuilder: (_, i) {
                         final r = _items[i];
-                        return Card(
+                        return FadeSlideIn(delay: FadeSlideIn.stagger(i, stepMs: 35), child: Card(
                           child: Padding(
-                            padding: const EdgeInsets.all(14),
+                            padding: const EdgeInsets.all(16),
                             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                               Row(children: [
-                                Text('#${r['id']}  ', style: const TextStyle(fontWeight: FontWeight.bold)),
+                                Container(
+                                  margin: const EdgeInsets.only(right: 10),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(color: context.cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
+                                  child: Text('#${r['id']}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12)),
+                                ),
                                 Expanded(child: Text('${r['software']}', style: Theme.of(context).textTheme.titleMedium)),
                                 StatusChip(r['status']),
                               ]),
@@ -179,7 +194,7 @@ class _RequestsPageState extends State<RequestsPage> {
                               ],
                             ]),
                           ),
-                        );
+                        ));
                       },
                     ),
                   ),

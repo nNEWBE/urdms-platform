@@ -246,6 +246,99 @@ def voice(req: VoiceReq, authorization: str | None = Header(default=None)):
     return out
 
 
+# ---------------------------------------------------------------- Gemini Live (speech-to-speech)
+# The app opens a WebSocket straight to Google with a one-use token minted here, so the real API key never
+# leaves this service. Tool calls the model makes come back to POST /live/tool, which runs them with the
+# user's own JWT (same permissions, audit and confirmation gate as typed chat).
+
+LIVE_MODEL = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.1-flash-live-preview")
+LIVE_VOICE = os.environ.get("JARVIS_VOICE", "Charon")
+
+LIVE_SYSTEM = SYSTEM + """
+You are speaking aloud in a live voice conversation with a lab teacher or assistant.
+- Answer in one to three short spoken sentences. Never read out IDs, JSON or long lists; summarise ("three PCs are online, row 2 seat 4 has an alert").
+- Understand English and Bangla and reply in the language the user spoke.
+- Before a tool that needs confirmation, say what will happen and that they must press Confirm on screen; never claim it was done.
+- Say one short line like "Let me check" while a tool runs.
+"""
+
+
+LIVE_VOICES = {"Aoede", "Kore", "Zephyr", "Leda", "Charon", "Puck", "Fenrir", "Orus"}
+
+
+class LiveReq(BaseModel):
+    voice: str = ""
+    language: str = "en"
+    localTime: str = ""
+
+
+class LiveToolReq(BaseModel):
+    name: str
+    args: dict[str, Any] = {}
+
+
+@app.post("/live/session")
+def live_session(req: LiveReq, authorization: str | None = Header(default=None)):
+    _, me = auth(authorization)
+    if not API_KEY:
+        raise HTTPException(503, "Voice needs GEMINI_API_KEY on the JARVIS service (and internet).")
+    import httpx
+    model = f"models/{LIVE_MODEL}"
+    is31 = "3.1" in LIVE_MODEL
+    decls = []
+    for name, (_, desc, params, required, risky) in tools.TOOLS.items():
+        d = {"name": name, "description": desc + (" Requires human confirmation." if risky else "")}
+        if params:
+            d["parameters"] = {"type": "OBJECT", "properties": params, "required": required}
+        decls.append(d)
+    when = req.localTime[:80] or time.strftime("%Y-%m-%d %H:%M")
+    setup = {
+        "model": model,
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": req.voice if req.voice in LIVE_VOICES else LIVE_VOICE}}},
+            **({"thinkingConfig": {"thinkingLevel": "minimal"}} if is31 else {"thinkingConfig": {"thinkingBudget": 0}}),
+        },
+        "systemInstruction": {"parts": [{"text": LIVE_SYSTEM + f" Current time: {when}. The user is {me.get('username')} (role {me.get('role')})."}]},
+        "tools": [{"functionDeclarations": decls}],
+        "inputAudioTranscription": {"languageCodes": ["en-US", "bn-BD"]},
+        "outputAudioTranscription": {},
+        "realtimeInputConfig": {
+            "automaticActivityDetection": {"startOfSpeechSensitivity": "START_SENSITIVITY_LOW", "endOfSpeechSensitivity": "END_SENSITIVITY_HIGH", "prefixPaddingMs": 200, "silenceDurationMs": 320},
+            "activityHandling": "START_OF_ACTIVITY_INTERRUPTS",
+        },
+        "contextWindowCompression": {"slidingWindow": {}, "triggerTokens": "16000"},
+    }
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    try:
+        r = httpx.post(
+            "https://generativelanguage.googleapis.com/v1alpha/auth_tokens",
+            headers={"x-goog-api-key": API_KEY},
+            json={"uses": 1, "expireTime": (now + timedelta(minutes=12)).isoformat(), "newSessionExpireTime": (now + timedelta(minutes=1)).isoformat(), "bidiGenerateContentSetup": setup},
+            timeout=15,
+        )
+    except Exception as e:
+        raise HTTPException(502, f"Cannot reach Gemini: {type(e).__name__}")
+    data = r.json() if r.content else {}
+    if r.status_code != 200 or not data.get("name"):
+        msg = (data.get("error") or {}).get("message", "") if isinstance(data, dict) else ""
+        raise HTTPException(502, f"Gemini refused the voice session ({r.status_code}): {msg[:200]}".replace(API_KEY, "***"))
+    return {
+        "url": "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained?access_token=" + data["name"],
+        "setup": setup,
+    }
+
+
+@app.post("/live/tool")
+def live_tool(req: LiveToolReq, authorization: str | None = Header(default=None)):
+    server, me = auth(authorization)
+    actions: list = []
+    pending: list = []
+    result = _call_tool(server, me, req.name, req.args, actions, pending)
+    return {"result": result, "actions": actions, "pending": pending}
+
+
 def _take_pending(pid: str, me: dict) -> dict:
     now = time.time()
     for k in [k for k, v in _pending.items() if now - v["at"] > PENDING_TTL]:
