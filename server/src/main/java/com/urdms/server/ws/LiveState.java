@@ -15,4 +15,10 @@ public class LiveState {
     public volatile String thumbnail;
     public volatile Instant thumbnailAt;
     public volatile int activeSessions;
+    /** Optional mobile-agent telemetry (Android): battery %, charging, network type, phone|tablet, accessibility control on. */
+    public volatile Integer battery;
+    public volatile Boolean charging;
+    public volatile String network;
+    public volatile String formFactor;
+    public volatile Boolean controlEnabled;
 }

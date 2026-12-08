@@ -14,11 +14,19 @@ import android.view.accessibility.AccessibilityNodeInfo
 class ControlService : AccessibilityService() {
     companion object {
         @Volatile var instance: ControlService? = null
+        /** Package of the app currently in the foreground (from window-change events), for monitoring. */
+        @Volatile var foregroundPackage: String? = null
+        private val IGNORED = setOf("com.android.systemui")
     }
 
     override fun onServiceConnected() { instance = this }
-    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; foregroundPackage = null; return super.onUnbind(intent) }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        if (pkg in IGNORED || pkg.contains("inputmethod") || pkg.endsWith(".ime")) return
+        foregroundPackage = pkg
+    }
     override fun onInterrupt() {}
 
     /** Tap (same start/end) or swipe, in screen pixels. */
@@ -34,8 +42,15 @@ class ControlService : AccessibilityService() {
             "home", "win", "show_desktop" -> performGlobalAction(GLOBAL_ACTION_HOME)
             "recents", "alt_tab", "task_manager" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            "quick_settings" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+            "lock" -> lockScreen()
         }
     }
+
+    /** Locks the screen (Android 9+). Returns false when the OS does not support it. */
+    fun lockScreen(): Boolean =
+        if (android.os.Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) else false
 
     /** Appends text to (or deletes from) the focused input field. */
     fun text(s: String?, backspace: Boolean = false) {

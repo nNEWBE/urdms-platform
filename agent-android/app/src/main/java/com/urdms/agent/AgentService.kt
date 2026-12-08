@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -127,9 +129,31 @@ class AgentService : Service() {
         if (!connected) return
         val am = getSystemService(ActivityManager::class.java)
         val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val battery = getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        send(JSONObject().put("type", "heartbeat").put("ramUsed", mi.totalMem - mi.availMem).put("ramTotal", mi.totalMem)
-            .put("uptime", SystemClock.elapsedRealtime() / 1000).put("foregroundTitle", "Battery $battery%"))
+        val bm = getSystemService(BatteryManager::class.java)
+        val battery = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val hb = JSONObject().put("type", "heartbeat").put("ramUsed", mi.totalMem - mi.availMem).put("ramTotal", mi.totalMem)
+            .put("uptime", SystemClock.elapsedRealtime() / 1000)
+            .put("battery", battery).put("charging", bm.isCharging).put("network", networkType())
+            .put("formFactor", if (resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone")
+            .put("controlEnabled", ControlService.instance != null)
+        // Foreground app needs the (optional) Accessibility service; without it only the battery is shown.
+        ControlService.foregroundPackage?.let { pkg ->
+            val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+            hb.put("foregroundApp", pkg).put("foregroundTitle", label)
+        }
+        send(hb)
+    }
+
+    private fun networkType(): String {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "Offline"
+        return when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "Mobile data"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN"
+            else -> "Other"
+        }
     }
 
     // ------------------------------------------------------------ messages
@@ -168,12 +192,23 @@ class AgentService : Service() {
                         }
                     true to arr.toString()
                 }
+                "lock" -> {
+                    val ctl = ControlService.instance
+                    if (ctl == null) false to "Cannot lock: the URDMS remote control (Accessibility) service is not enabled on the device"
+                    else if (ctl.lockScreen()) true to "Screen locked" else false to "Locking needs Android 9 or newer"
+                }
+                "launch_app" -> {
+                    val pkg = args.optString("appKey").ifBlank { args.optString("package") }
+                    val intent = packageManager.getLaunchIntentForPackage(pkg)
+                    if (intent == null) false to "No launchable app '$pkg'"
+                    else { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true to "Launch requested (Android may ask the user while the screen is locked or the app is in the background)" }
+                }
                 "uninstall_app" -> {
                     // Ordinary apps cannot uninstall silently: Android asks the user to confirm.
                     startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:" + args.optString("appKey"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     true to "Uninstall prompt shown to the user on the device"
                 }
-                else -> false to "'$action' is not supported on Android (needs Device Owner mode)"
+                else -> false to "'$action' is not supported on Android (shutdown, restart, process control and silent install need Device Owner mode)"
             }
         } catch (e: Exception) { false to (e.message ?: e.toString()) }
         send(JSONObject().put("type", "command_result").put("commandId", id).put("action", action).put("ok", ok).put("output", out))

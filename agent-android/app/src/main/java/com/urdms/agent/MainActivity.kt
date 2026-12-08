@@ -42,8 +42,13 @@ class MainActivity : Activity() {
         val pad = (16 * resources.displayMetrics.density).toInt()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
         status = TextView(this).apply { textSize = 16f }
-        val server = EditText(this).apply { hint = "Server, e.g. http://100.x.y.z:8080 (Tailscale) or https://name.duckdns.org"; inputType = InputType.TYPE_TEXT_VARIATION_URI; setText(Prefs.server(context) ?: "http://") }
         val code = EditText(this).apply { hint = "6-digit pairing code"; inputType = InputType.TYPE_CLASS_NUMBER }
+        val server = EditText(this).apply { hint = "Server, e.g. http://100.x.y.z:8080 (Tailscale) or https://name.duckdns.org"; inputType = InputType.TYPE_TEXT_VARIATION_URI; setText(Prefs.server(context) ?: "http://") }
+        // Deep link from the console QR code: urdms://pair?server=https://host&code=123456 (prefills only; the user taps Pair).
+        intent?.data?.takeIf { it.scheme == "urdms" && it.host == "pair" }?.let { u ->
+            u.getQueryParameter("server")?.let { server.setText(it) }
+            u.getQueryParameter("code")?.let { code.setText(it) }
+        }
         val pair = Button(this).apply { text = "Pair this device" }
         val start = Button(this).apply { text = "Start agent" }
         val access = Button(this).apply { text = "Enable remote touch control (Accessibility)" }

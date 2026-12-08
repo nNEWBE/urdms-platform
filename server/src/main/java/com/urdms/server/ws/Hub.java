@@ -102,6 +102,11 @@ public class Hub {
         if (l.foregroundTitle != null) n.put("foregroundTitle", l.foregroundTitle);
         if (l.alert != null) n.put("alert", l.alert);
         n.put("activeSessions", l.activeSessions);
+        if (l.battery != null) n.put("battery", l.battery);
+        if (l.charging != null) n.put("charging", l.charging);
+        if (l.network != null) n.put("network", l.network);
+        if (l.formFactor != null) n.put("formFactor", l.formFactor);
+        if (l.controlEnabled != null) n.put("controlEnabled", l.controlEnabled);
         return n;
     }
 
@@ -166,7 +171,7 @@ public class Hub {
             case "hello" -> devices.findById(deviceId).ifPresent(d -> {
                 d.hostname = text(m, "hostname", d.hostname);
                 d.os = text(m, "os", d.os);
-                d.platform = text(m, "platform", d.platform);
+                d.platform = java.util.Optional.ofNullable(text(m, "platform", d.platform)).map(x -> x.toLowerCase(Locale.ROOT)).orElse(null);
                 d.agentVersion = text(m, "agentVersion", d.agentVersion);
                 if (d.name == null || d.name.isBlank()) d.name = d.hostname;
                 devices.save(d);
@@ -207,6 +212,12 @@ public class Hub {
         l.uptime = m.has("uptime") ? m.get("uptime").asLong() : null;
         l.foregroundApp = m.path("foregroundApp").asText(null);
         l.foregroundTitle = m.path("foregroundTitle").asText(null);
+        // Optional mobile telemetry; PC agents never send these, so they stay null for PCs.
+        l.battery = m.has("battery") && m.get("battery").canConvertToInt() ? Math.max(0, Math.min(100, m.get("battery").asInt())) : null;
+        l.charging = m.has("charging") ? m.get("charging").asBoolean() : null;
+        l.network = m.has("network") ? trunc(m.get("network").asText(null), 40) : null;
+        l.formFactor = m.has("formFactor") ? trunc(m.get("formFactor").asText(null), 12) : null;
+        l.controlEnabled = m.has("controlEnabled") ? m.get("controlEnabled").asBoolean() : null;
 
         String hay = (nz(l.foregroundApp, "") + " " + nz(l.foregroundTitle, "")).toLowerCase(Locale.ROOT).replace(" ", "");
         final String alert = blocklist.stream()
@@ -358,6 +369,10 @@ public class Hub {
     }
 
     private static String nz(String a, String b) { return a == null || a.isBlank() ? b : a; }
+
+    private static String trunc(String v, int max) {
+        return v == null ? null : (v.length() > max ? v.substring(0, max) : v);
+    }
 
     private static String text(JsonNode m, String f, String def) {
         String v = m.path(f).asText(null);
