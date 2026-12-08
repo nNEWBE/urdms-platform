@@ -40,6 +40,8 @@ class Api extends ChangeNotifier {
   static String defaultAi(String server) {
     final u = Uri.tryParse(server);
     if (u == null || u.host.isEmpty) return 'http://localhost:8090';
+    // HTTPS deployments (Caddy) expose the AI service on the same origin under /ai.
+    if (u.scheme == 'https') return '${u.origin}/ai';
     return u.replace(port: 8090, path: '').toString().replaceAll(RegExp(r'/$'), '');
   }
 

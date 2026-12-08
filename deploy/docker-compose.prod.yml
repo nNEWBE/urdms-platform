@@ -12,7 +12,7 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
-    depends_on: [server]
+    depends_on: [server, ai]
 
   server:
     build:
@@ -37,6 +37,18 @@ services:
       - ./web:/app/web:ro
     depends_on:
       postgres: { condition: service_healthy }
+
+  # JARVIS (voice + smart answers). Works offline with basic commands; set GEMINI_API_KEY in .env for voice.
+  ai:
+    build:
+      context: ../ai-service
+      dockerfile: ../deploy/ai.Dockerfile
+    restart: unless-stopped
+    expose: ["8090"]            # reachable only through Caddy at /ai
+    environment:
+      URDMS_SERVER: http://server:8080
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    depends_on: [server]
 
   postgres:
     image: postgres:17
