@@ -274,10 +274,10 @@ class AgentService : Service() {
             return dm.widthPixels to dm.heightPixels
         }
 
-        /** Capture size: long side up to 1920 px (sharp text), even numbers, never upscaled. */
+        /** Capture size: long side up to 2160 px (about native on most phones) (sharp text), even numbers, never upscaled. */
         private fun captureSize(): Pair<Int, Int> {
             val (w, h) = screenPx()
-            val scale = minOf(1f, 1920f / maxOf(w, h).coerceAtLeast(1))
+            val scale = minOf(1f, 2160f / maxOf(w, h).coerceAtLeast(1))
             return ((w * scale).toInt() and 1.inv()).coerceAtLeast(2) to ((h * scale).toInt() and 1.inv()).coerceAtLeast(2)
         }
         private var lastSize = 0 to 0
@@ -299,13 +299,13 @@ class AgentService : Service() {
             val source = factory.createVideoSource(true)
             capturer.initialize(SurfaceTextureHelper.create("capture", egl.eglBaseContext), service, source.capturerObserver)
             lastSize = captureSize()
-            capturer.startCapture(lastSize.first, lastSize.second, 30)
+            capturer.startCapture(lastSize.first, lastSize.second, 60)
             // Follow rotation: resize the virtual display when the screen turns between portrait and landscape.
             main.postDelayed(object : Runnable {
                 override fun run() {
                     if (closed) return
                     val sz = captureSize()
-                    if (sz != lastSize) { lastSize = sz; runCatching { capturer.changeCaptureFormat(sz.first, sz.second, 30) } }
+                    if (sz != lastSize) { lastSize = sz; runCatching { capturer.changeCaptureFormat(sz.first, sz.second, 60) } }
                     main.postDelayed(this, 700)
                 }
             }, 700)
@@ -340,11 +340,11 @@ class AgentService : Service() {
                 override fun onAddTrack(r: RtpReceiver, s: Array<out MediaStream>) {}
             })!!
             val sender = pc.addTrack(track, listOf("desktop"))
-            // Screen content needs bitrate for sharp text: allow up to 8 Mbps and prefer resolution over frame rate.
+            // Screen content needs bitrate for sharp text: allow up to 16 Mbps and prefer resolution over frame rate.
             runCatching {
                 val p = sender.parameters
                 p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-                p.encodings.forEach { it.maxBitrateBps = 8_000_000; it.minBitrateBps = 1_500_000; it.maxFramerate = 30 }
+                p.encodings.forEach { it.maxBitrateBps = 16_000_000; it.minBitrateBps = 3_000_000; it.maxFramerate = 60 }
                 sender.parameters = p
             }
             listOf("input" to DataChannel.Init(), "mouse" to DataChannel.Init().apply { ordered = false; maxRetransmits = 0 }).forEach { (label, init) ->
