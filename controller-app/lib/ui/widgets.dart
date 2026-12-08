@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
+import 'kit.dart';
 import 'theme.dart';
 
 /// A page-specific primary action that the phone shell shows on its centre button.
@@ -33,56 +34,53 @@ void releaseShellAction(State owner) {
   });
 }
 
+/// Toast: ink pill with a status icon. Errors use the danger colour.
 void toast(BuildContext context, String msg, {bool error = false}) {
   final m = ScaffoldMessenger.maybeOf(context);
-  m?.hideCurrentSnackBar();
-  m?.showSnackBar(SnackBar(
-    content: Text(msg, maxLines: 6, overflow: TextOverflow.ellipsis),
-    backgroundColor: error ? Theme.of(context).colorScheme.error : null,
+  if (m == null) return;
+  final cs = Theme.of(context).colorScheme;
+  final pal = Theme.of(context).extension<AppPalette>()!;
+  final fg = error ? cs.onError : cs.onPrimary;
+  m.hideCurrentSnackBar();
+  m.showSnackBar(SnackBar(
+    backgroundColor: error ? pal.danger : cs.primary,
     behavior: SnackBarBehavior.floating,
+    width: MediaQuery.sizeOf(context).width > 520 ? 460 : null,
+    content: Row(children: [
+      Icon(error ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded, size: 18, color: fg),
+      const SizedBox(width: 10),
+      Expanded(child: Text(msg, maxLines: 6, overflow: TextOverflow.ellipsis, style: TextStyle(color: fg, fontWeight: FontWeight.w500))),
+    ]),
   ));
 }
 
 Future<bool> confirm(BuildContext context, String title, String body, {String ok = 'Confirm', bool danger = false}) async {
-  final r = await showDialog<bool>(
-    context: context,
-    builder: (c) => AlertDialog(
-      title: Text(title),
-      content: Text(body),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-        FilledButton(
-          style: danger ? FilledButton.styleFrom(backgroundColor: Theme.of(c).colorScheme.error) : null,
-          onPressed: () => Navigator.pop(c, true),
-          child: Text(ok),
-        ),
-      ],
-    ),
+  final r = await showAppDialog<bool>(
+    context,
+    title: title,
+    body: Text(body, style: context.tt.bodyMedium?.copyWith(color: context.cs.onSurfaceVariant)),
+    width: 420,
+    actions: [
+      Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c, false))),
+      Builder(builder: (c) => AppButton(ok, variant: danger ? BtnVariant.destructive : BtnVariant.primary, onPressed: () => Navigator.pop(c, true))),
+    ],
   );
   return r == true;
 }
 
 Future<String?> prompt(BuildContext context, String title, {String label = '', String initial = '', int maxLines = 1}) {
   final ctl = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (c) => AlertDialog(
-      title: Text(title),
-      content: SizedBox(
-        width: 400,
-        child: TextField(
-          controller: ctl,
-          autofocus: true,
-          maxLines: maxLines,
-          decoration: InputDecoration(labelText: label),
-          onSubmitted: maxLines == 1 ? (v) => Navigator.pop(c, v) : null,
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(c, ctl.text), child: const Text('OK')),
-      ],
-    ),
+  return showAppDialog<String>(
+    context,
+    title: title,
+    width: 420,
+    body: Builder(
+        builder: (c) => AppField(label.isEmpty ? title : label,
+            controller: ctl, autofocus: true, maxLines: maxLines, onSubmitted: maxLines == 1 ? (v) => Navigator.pop(c, v) : null)),
+    actions: [
+      Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c))),
+      Builder(builder: (c) => AppButton('OK', onPressed: () => Navigator.pop(c, ctl.text))),
+    ],
   );
 }
 
@@ -100,6 +98,7 @@ Future<T?> guard<T>(BuildContext context, Future<T> Function() fn, {String? succ
   return null;
 }
 
+/// Metric tile: small label on top, large tabular number, optional icon at the corner.
 class StatCard extends StatelessWidget {
   final String label;
   final String value;
@@ -109,34 +108,24 @@ class StatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = color ?? context.cs.primary;
     final n = int.tryParse(value);
-    return Card(
-      margin: EdgeInsets.zero,
-      child: LayoutBuilder(builder: (context, box) {
-        final compact = box.maxWidth < 190;
-        final style = (compact ? context.tt.headlineSmall : context.tt.headlineMedium)?.copyWith(height: 1.1);
-        return Padding(
-          padding: EdgeInsets.all(compact ? 12 : 16),
-          child: Row(children: [
-            Container(
-              width: compact ? 38 : 46,
-              height: compact ? 38 : 46,
-              decoration: BoxDecoration(color: c.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(Radii.md)),
-              child: Icon(icon, color: c, size: compact ? 20 : 24),
-            ),
-            SizedBox(width: compact ? 10 : 14),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                n != null ? AnimatedCount(n, style: style) : Text(value, style: style, overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 2),
-                Text(label, style: TextStyle(color: context.cs.onSurfaceVariant, fontSize: compact ? 12 : 13), overflow: TextOverflow.ellipsis),
-              ]),
-            ),
+    return LayoutBuilder(builder: (context, box) {
+      final compact = box.maxWidth < 190;
+      final style = (compact ? context.tt.headlineSmall : context.tt.headlineMedium)?.copyWith(
+        height: 1.1);
+      return Container(
+        padding: EdgeInsets.all(compact ? 12 : 16),
+        decoration: BoxDecoration(color: context.cs.surface, borderRadius: BorderRadius.circular(Radii.lg), border: Border.all(color: context.line)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Row(children: [
+            Expanded(child: Text(label, style: context.tt.bodySmall?.copyWith(fontSize: compact ? 12 : 13), overflow: TextOverflow.ellipsis)),
+            Icon(icon, size: 16, color: color ?? context.cs.onSurfaceVariant),
           ]),
-        );
-      }),
-    );
+          SizedBox(height: compact ? 6 : 10),
+          n != null ? AnimatedCount(n, style: style) : Text(value, style: style, overflow: TextOverflow.ellipsis),
+        ]),
+      );
+    });
   }
 }
 
@@ -159,57 +148,44 @@ class StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.pal;
-    final c = switch (status) {
-      'PENDING' => p.warning,
-      'APPROVED' => p.info,
-      'REJECTED' => p.danger,
-      'COMPLETED' => p.success,
-      'OK' => p.success,
-      'FAILED' => p.danger,
-      'OFFLINE' => context.cs.outline,
-      _ => p.accent,
+    final tone = switch (status) {
+      'PENDING' => BadgeTone.warning,
+      'APPROVED' => BadgeTone.info,
+      'REJECTED' => BadgeTone.danger,
+      'COMPLETED' => BadgeTone.success,
+      'OK' => BadgeTone.success,
+      'FAILED' => BadgeTone.danger,
+      'OFFLINE' => BadgeTone.neutral,
+      _ => BadgeTone.accent,
     };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(color: c.withValues(alpha: 0.14), borderRadius: BorderRadius.circular(20)),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Container(width: 6, height: 6, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
-        const SizedBox(width: 6),
-        Text(status[0] + status.substring(1).toLowerCase(), style: TextStyle(color: c, fontSize: 12, fontWeight: FontWeight.w700)),
-      ]),
-    );
+    return AppBadge(status[0] + status.substring(1).toLowerCase(), tone: tone, dot: true);
   }
 }
 
+/// Empty state: quiet outlined icon tile, one line of text, optional action.
 class EmptyState extends StatelessWidget {
   final IconData icon;
   final String text;
-  const EmptyState(this.icon, this.text, {super.key});
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  const EmptyState(this.icon, this.text, {super.key, this.actionLabel, this.onAction});
 
   @override
   Widget build(BuildContext context) => Center(
-        child: FadeSlideIn(
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Container(
-                width: 84,
-                height: 84,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [context.cs.primary.withValues(alpha: 0.18), context.pal.accent.withValues(alpha: 0.10)],
-                  ),
-                ),
-                child: Icon(icon, size: 38, color: context.cs.primary),
-              ),
-              const SizedBox(height: 18),
-              Text(text, textAlign: TextAlign.center, style: TextStyle(color: context.cs.onSurfaceVariant, height: 1.5)),
-            ]),
-          ),
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            IconTile(icon, size: 48),
+            const SizedBox(height: 16),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 340),
+              child: Text(text, textAlign: TextAlign.center, style: context.tt.bodyMedium?.copyWith(color: context.cs.onSurfaceVariant, height: 1.5)),
+            ),
+            if (actionLabel != null) ...[
+              const SizedBox(height: 16),
+              AppButton(actionLabel!, variant: BtnVariant.outline, compact: true, onPressed: onAction),
+            ],
+          ]),
         ),
       );
 }
@@ -228,12 +204,12 @@ class PageHeader extends StatelessWidget {
       if (!narrow) Text(title, style: context.tt.headlineSmall),
       if (subtitle != null)
         Padding(
-          padding: EdgeInsets.only(top: narrow ? 0 : 2),
-          child: Text(subtitle!, style: TextStyle(color: context.cs.onSurfaceVariant, fontSize: narrow ? 14 : 14)),
+          padding: EdgeInsets.only(top: narrow ? 0 : 4),
+          child: Text(subtitle!, style: context.tt.bodyMedium?.copyWith(color: context.cs.onSurfaceVariant)),
         ),
     ]);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
+      padding: EdgeInsets.only(bottom: narrow ? 14 : 20),
       child: SizedBox(
         width: double.infinity,
         child: Wrap(
@@ -248,17 +224,17 @@ class PageHeader extends StatelessWidget {
   }
 }
 
-/// Thin animated usage bar (CPU / RAM). Colour shifts as it fills.
+/// Thin usage bar (CPU / RAM). Flat fill; colour steps at 70% and 90%.
 class MiniBar extends StatelessWidget {
   final double value;
   final double height;
-  const MiniBar(this.value, {super.key, this.height = 6});
+  const MiniBar(this.value, {super.key, this.height = 4});
 
   @override
   Widget build(BuildContext context) {
     final v = value.clamp(0.0, 1.0);
     final p = context.pal;
-    final c = v > 0.9 ? p.danger : (v > 0.7 ? p.warning : p.success);
+    final c = v > 0.9 ? p.danger : (v > 0.7 ? p.warning : context.cs.onSurface);
     return ClipRRect(
       borderRadius: BorderRadius.circular(height),
       child: TweenAnimationBuilder<double>(
@@ -266,7 +242,7 @@ class MiniBar extends StatelessWidget {
         duration: kSlow,
         curve: kEase,
         builder: (_, x, _) => Stack(children: [
-          Container(height: height, color: context.cs.outlineVariant),
+          Container(height: height, color: context.cs.surfaceContainerHighest),
           FractionallySizedBox(widthFactor: x, child: Container(height: height, color: c)),
         ]),
       ),

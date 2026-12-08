@@ -63,9 +63,9 @@ class NotchedNavBar extends StatelessWidget {
                 curve: kEase,
                 builder: (_, t, _) => CustomPaint(
                   painter: _BarPainter(
-                    fill: context.isDark ? cs.surfaceContainerHigh : cs.surface,
+                    fill: context.isDark ? const Color(0xFF131316) : cs.surface,
                     border: cs.outlineVariant,
-                    shadow: Colors.black.withValues(alpha: context.isDark ? 0.55 : 0.16),
+                    shadow: Colors.black.withValues(alpha: context.isDark ? 0.6 : 0.14),
                     notch: t,
                   ),
                 ),
@@ -82,8 +82,7 @@ class NotchedNavBar extends StatelessWidget {
                 height: 6,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: cs.primary,
-                  boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: 0.6), blurRadius: 6)],
+                  color: context.pal.accent,
                 ),
               ),
             ),
@@ -128,14 +127,14 @@ class _Slot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = context.cs;
-    final color = selected ? cs.primary : cs.onSurfaceVariant;
+    final color = selected ? cs.onSurface : cs.onSurfaceVariant;
     Widget icon = TweenAnimationBuilder<Color?>(
       tween: ColorTween(end: color),
       duration: kMed,
       builder: (_, c, _) => AnimatedSwitcher(
         duration: kFast,
         transitionBuilder: (ch, a) => ScaleTransition(scale: a, child: FadeTransition(opacity: a, child: ch)),
-        child: Icon(selected ? item.iconOn : item.icon, key: ValueKey(selected), color: c, size: 26),
+        child: Icon(selected ? item.iconOn : item.icon, key: ValueKey(selected), color: c, size: 24),
       ),
     );
     if (item.wrap != null) icon = item.wrap!(icon);
@@ -210,8 +209,9 @@ class _CentreButtonState extends State<_CentreButton> {
               height: _fabD,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [cs.primary, context.pal.accent]),
-                boxShadow: [BoxShadow(color: cs.primary.withValues(alpha: _down ? 0.25 : 0.45), blurRadius: _down ? 8 : 16, offset: const Offset(0, 6))],
+                color: cs.primary,
+                border: Border.all(color: cs.surfaceContainerLowest, width: 3),
+                boxShadow: elevation(context.isDark, level: _down ? 0.6 : 1.4),
               ),
               child: AnimatedRotation(
                 turns: _turns,
@@ -220,7 +220,7 @@ class _CentreButtonState extends State<_CentreButton> {
                 child: AnimatedSwitcher(
                   duration: kMed,
                   transitionBuilder: (c, an) => ScaleTransition(scale: an, child: FadeTransition(opacity: an, child: c)),
-                  child: Icon(a.icon, key: ValueKey(a.icon), color: cs.onPrimary, size: 28),
+                  child: Icon(a.icon, key: ValueKey(a.icon), color: cs.onPrimary, size: 26),
                 ),
               ),
             ),
@@ -254,7 +254,7 @@ class _BarPainter extends CustomPainter {
       ..lineTo(r, s.height)
       ..arcToPoint(Offset(r, 0), radius: Radius.circular(r))
       ..close();
-    canvas.drawShadow(p, shadow, 10, false);
+    canvas.drawShadow(p, shadow, 6, false);
     canvas.drawPath(p, Paint()..color = fill);
     canvas.drawPath(p, Paint()
       ..style = PaintingStyle.stroke
