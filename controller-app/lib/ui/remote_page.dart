@@ -17,7 +17,8 @@ import 'widgets.dart';
 class RemotePage extends StatefulWidget {
   final int deviceId;
   final bool control;
-  const RemotePage({super.key, required this.deviceId, required this.control});
+  final bool camera;
+  const RemotePage({super.key, required this.deviceId, required this.control, this.camera = false});
 
   @override
   State<RemotePage> createState() => _RemotePageState();
@@ -47,6 +48,7 @@ class _RemotePageState extends State<RemotePage> {
   final Map<int, Offset> _touches = {};
   double _scrollAcc = 0;
   Timer? _statsTimer;
+  Timer? _connectWatchdog;
   String _stats = '';
   Map<String, dynamic>? _agentStats;
 
@@ -57,13 +59,17 @@ class _RemotePageState extends State<RemotePage> {
   Timer? _barTimer;
   VoidCallback? _unwatchFullscreen;
 
-  // Voice call. The Windows agent offers an audio channel in control sessions; [_audioSender]
-  // is set when it did. The PC user decides separately whether their microphone joins.
+  // Voice call. The agent offers an audio channel in control sessions; [_audioSender]
+  // is set when it did. The device user decides separately whether their microphone joins.
   RTCRtpSender? _audioSender;
   MediaStream? _micStream;
   bool _talking = false;
   bool _voiceBusy = false;
   String _remoteVoice = 'off'; // asking | mic_on | listen_only | unavailable | off
+
+  // Camera stream metadata reported by the agent over the input channel when camera == true.
+  List<Map<String, dynamic>> _cameras = [];
+  String? _activeCameraId;
 
   @override
   void initState() {
@@ -78,8 +84,14 @@ class _RemotePageState extends State<RemotePage> {
   Future<void> _start() async {
     await _renderer.initialize();
     _renderer.onResize = () => mounted ? setState(() {}) : null;
+    _renderer.onFirstFrameRendered = _markConnected;
     _sub = Live.I.signals.listen(_onSignal);
-    Live.I.send({'type': 'open_session', 'deviceId': widget.deviceId, 'control': widget.control});
+    Live.I.send({
+      'type': 'open_session',
+      'deviceId': widget.deviceId,
+      'control': widget.control,
+      'mode': widget.camera ? 'camera' : 'screen',
+    });
   }
 
   Future<void> _onSignal(Map<String, dynamic> m) async {
@@ -92,13 +104,17 @@ class _RemotePageState extends State<RemotePage> {
       case 'session_created':
         if (_sessionId != null) return;
         _sessionId = m['sessionId'];
-        _setState(_android ? 'Waiting for the device user to tap Allow on the phone...' : 'Connecting peer-to-peer...');
+        _setState(_android
+            ? (widget.camera ? 'Waiting for the device user to allow camera...' : 'Waiting for the device user to tap Allow on the phone...')
+            : 'Connecting peer-to-peer...');
         await _createPeer(List<dynamic>.from(m['iceServers'] ?? []));
         break;
       case 'signal':
         if (m['sessionId'] != _sessionId || _pc == null) return;
         switch (m['kind']) {
           case 'offer':
+            _setState('Connecting peer-to-peer...');
+            _startConnectWatchdog();
             await _pc!.setRemoteDescription(RTCSessionDescription(m['sdp'], 'offer'));
             _remoteSet = true;
             for (final c in _pendingIce) {
@@ -130,13 +146,37 @@ class _RemotePageState extends State<RemotePage> {
     }
   }
 
+  List<dynamic> _withFallbackStun(List<dynamic> serverIce) {
+    final merged = List<dynamic>.from(serverIce);
+    merged.add({
+      'urls': ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun.cloudflare.com:3478'],
+    });
+    return merged;
+  }
+
+  void _markConnected() {
+    _connectWatchdog?.cancel();
+    if (_connected) return;
+    _connected = true;
+    _setState(widget.camera ? 'Connected · camera' : (_control ? 'Connected · remote control' : 'Connected · view only'));
+    _startStats();
+  }
+
+  void _startConnectWatchdog() {
+    _connectWatchdog?.cancel();
+    _connectWatchdog = Timer(const Duration(seconds: 25), () {
+      if (!mounted || _connected || _ended) return;
+      _setState('Still connecting — devices may be behind mobile/Wi-Fi NAT (check TURN server port 3478)');
+    });
+  }
+
   Future<void> _createPeer(List<dynamic> iceServers) async {
     _pc = await createPeerConnection({
-      'iceServers': iceServers,
+      'iceServers': _withFallbackStun(iceServers),
       'sdpSemantics': 'unified-plan',
     });
     _pc!.onIceCandidate = (c) {
-      if (c.candidate == null) return;
+      if (c.candidate == null || c.candidate!.isEmpty) return;
       _signal('ice', {
         'candidate': {'candidate': c.candidate, 'sdpMid': c.sdpMid, 'sdpMLineIndex': c.sdpMLineIndex}
       });
@@ -160,14 +200,28 @@ class _RemotePageState extends State<RemotePage> {
         ch.onMessage = _onChannelMessage;
       }
     };
+    _pc!.onIceConnectionState = (s) {
+      switch (s) {
+        case RTCIceConnectionState.RTCIceConnectionStateConnected:
+        case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+          _markConnected();
+          break;
+        case RTCIceConnectionState.RTCIceConnectionStateFailed:
+          _connectWatchdog?.cancel();
+          _setState('Connection failed (peer-to-peer NAT blocked; check TURN port 3478)');
+          _ended = true;
+          break;
+        default:
+          break;
+      }
+    };
     _pc!.onConnectionState = (s) {
       switch (s) {
         case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
-          _connected = true;
-          _setState(_control ? 'Connected · remote control' : 'Connected · view only');
-          _startStats();
+          _markConnected();
           break;
         case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
+          _connectWatchdog?.cancel();
           _setState('Connection failed (no network path; configure a TURN server for internet use)');
           _ended = true;
           break;
@@ -193,6 +247,14 @@ class _RemotePageState extends State<RemotePage> {
         if (state == 'unavailable' && _talking) {
           _stopVoice(notify: false);
           if (mounted) toast(context, 'This PC has no speakers or microphone for a voice call');
+        }
+      } else if (m['t'] == 'cameras') {
+        final list = (m['list'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        if (mounted) {
+          setState(() {
+            _cameras = list;
+            _activeCameraId = m['active']?.toString();
+          });
         }
       }
     } catch (_) {}
@@ -553,6 +615,39 @@ class _RemotePageState extends State<RemotePage> {
     });
   }
 
+  Widget _cameraButton() {
+    if (_cameras.length == 2) {
+      final other = _cameras.firstWhere(
+        (c) => c['id']?.toString() != _activeCameraId,
+        orElse: () => _cameras.first,
+      );
+      return IconButton(
+        tooltip: 'Switch to ${other['name'] ?? 'other camera'}',
+        icon: const Icon(Icons.cameraswitch_rounded),
+        onPressed: () => _send({'t': 'camera_switch', 'id': other['id']}, always: true),
+      );
+    }
+    return PopupMenuButton<String>(
+      tooltip: 'Switch camera',
+      icon: const Icon(Icons.cameraswitch_rounded),
+      onSelected: (id) => _send({'t': 'camera_switch', 'id': id}, always: true),
+      itemBuilder: (_) => [
+        for (final c in _cameras)
+          PopupMenuItem<String>(
+            value: c['id']?.toString() ?? '',
+            child: Row(children: [
+              Icon(
+                c['id']?.toString() == _activeCameraId ? Icons.check_rounded : Icons.videocam_outlined,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Text('${c['name'] ?? c['id']}'),
+            ]),
+          ),
+      ],
+    );
+  }
+
   /// The floating bar in full screen. It tucks away after a moment; moving the pointer to the
   /// top edge, or tapping the small handle there, brings it back.
   Widget _fullscreenBar({required bool mobile, required Color statusColor}) {
@@ -599,6 +694,7 @@ class _RemotePageState extends State<RemotePage> {
                 ),
               ),
             if (_audioSender != null) _talkButton(size: 20),
+            if (widget.camera && _cameras.length > 1) _cameraButton(),
             if (_control && mobile) btn(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded, 'Keyboard', () => setState(() => _showKeyboard = !_showKeyboard), on: _showKeyboard),
             if (_control) _specialKeys(),
             btn(Icons.fullscreen_exit_rounded, kIsWeb ? 'Exit full screen (F11 or Esc)' : 'Exit full screen (F11)', () => _setFullscreen(false)),
@@ -613,6 +709,7 @@ class _RemotePageState extends State<RemotePage> {
 
   void _cleanup({bool notify = true}) {
     _statsTimer?.cancel();
+    _connectWatchdog?.cancel();
     _barTimer?.cancel();
     _dropPendingMove();
     if (_talking || _micStream != null) _stopVoice(notify: false);
@@ -692,6 +789,7 @@ class _RemotePageState extends State<RemotePage> {
             ),
             _specialKeys(),
           ],
+          if (widget.camera && _cameras.length > 1) _cameraButton(),
           if (_audioSender != null) _talkButton(),
           IconButton(
             tooltip: 'Full screen (F11)',

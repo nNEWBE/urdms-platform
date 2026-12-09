@@ -155,6 +155,40 @@ class _DeviceModePageState extends State<DeviceModePage> {
                 : 'Off. Allow it to log which apps are used and when. The administrator sees events, never your screen.',
             trailing: AppButton(s.usageAccess ? 'Settings' : 'Allow', variant: BtnVariant.outline, compact: true, onPressed: AgentBridge.openUsageAccess),
           ),
+          AppRow(
+            leading: const IconTile(Icons.battery_charging_full_rounded),
+            title: 'Keep connected 24/7 (Battery)',
+            subtitle: s.batteryUnrestricted
+                ? 'Unrestricted. Keeps the agent online and auto-reconnecting when internet turns on.'
+                : 'Optimized. Tap Allow so Android does not put the background connection to sleep.',
+            trailing: AppButton(
+              s.batteryUnrestricted ? 'On' : 'Allow',
+              variant: BtnVariant.outline,
+              compact: true,
+              onPressed: s.batteryUnrestricted ? null : AgentBridge.requestBatteryUnrestricted,
+            ),
+          ),
+          AppRow(
+            leading: const IconTile(Icons.folder_open_rounded),
+            title: 'Remote file access',
+            subtitle: s.storageAccess
+                ? 'Allowed. Administrators can browse, download, and upload files.'
+                : 'Limited to app folder. Tap Allow to grant all-files access for remote file management.',
+            trailing: AppButton(s.storageAccess ? 'Settings' : 'Allow', variant: BtnVariant.outline, compact: true, onPressed: AgentBridge.openStorageAccess),
+          ),
+          AppRow(
+            leading: const IconTile(Icons.videocam_outlined),
+            title: 'Camera permission',
+            subtitle: s.cameraPermission
+                ? 'Granted. Only streams when you allow an administrator camera request.'
+                : 'Not granted. Required if an administrator requests live camera viewing.',
+            trailing: AppButton(
+              s.cameraPermission ? 'On' : 'Allow',
+              variant: BtnVariant.outline,
+              compact: true,
+              onPressed: s.cameraPermission ? null : AgentBridge.requestCameraPermission,
+            ),
+          ),
         ],
       ]),
       if (s.paired && !_win) ...[

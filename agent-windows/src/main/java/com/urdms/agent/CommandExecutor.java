@@ -74,7 +74,14 @@ public final class CommandExecutor {
             case "kill_process" -> kill(a);
             case "install_app" -> install(a.path("wingetId").asText(), a.path("name").asText());
             case "uninstall_app" -> uninstall(a.path("appKey").asText());
+            case "batch_uninstall" -> batchUninstall(a.path("appKeys"));
             case "launch_app" -> launch(a.path("path").asText());
+            case "list_files" -> FileManager.listFiles(a.path("path").asText(""));
+            case "mkdir" -> FileManager.mkdir(a.path("path").asText());
+            case "delete_file" -> FileManager.delete(a.path("path").asText());
+            case "pull_file" -> FileManager.pullFile(cfg, a.path("transferId").asText(), a.path("path").asText());
+            case "upload_file" -> FileManager.uploadFile(cfg, a.path("transferId").asText(), a.path("targetDir").asText(),
+                    a.path("filename").asText(), a.path("sha256").asText(""));
             // The download address is built from this agent's own server, never taken from the
             // command, so a tampered command cannot point the updater at another host.
             case "update_agent" -> AgentUpdater.update(
@@ -140,6 +147,37 @@ public final class CommandExecutor {
         // The command line comes from this PC's own registry (written by the installer), never from the network.
         String out = exec(1800, "cmd.exe", "/c", cmd);
         return "Uninstall finished for " + app.name() + "\n" + tail(out);
+    }
+
+    private static Map<String, Object> batchUninstall(JsonNode keys) {
+        if (keys == null || !keys.isArray() || keys.isEmpty()) {
+            throw new IllegalArgumentException("appKeys list is required");
+        }
+        List<Map<String, Object>> results = new ArrayList<>();
+        int okCount = 0;
+        int failCount = 0;
+        for (JsonNode k : keys) {
+            String appKey = k.asText("").trim();
+            if (appKey.isEmpty()) continue;
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("appKey", appKey);
+            try {
+                item.put("output", uninstall(appKey));
+                item.put("ok", true);
+                okCount++;
+            } catch (Exception e) {
+                item.put("ok", false);
+                item.put("output", e.getMessage() == null ? e.toString() : e.getMessage());
+                failCount++;
+            }
+            results.add(item);
+        }
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", results.size());
+        summary.put("succeeded", okCount);
+        summary.put("failed", failCount);
+        summary.put("results", results);
+        return summary;
     }
 
     private static String launch(String path) throws Exception {

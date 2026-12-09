@@ -21,7 +21,8 @@ import java.util.*;
 @RequestMapping("/api")
 @Validated
 public class AdminController {
-    record CatalogReq(@NotBlank String name, @NotBlank String wingetId, String category) {}
+    record CatalogReq(@NotBlank String name, String wingetId, String category,
+                      String platform, String packageName, String apkUrl) {}
     record BlockReq(@NotBlank String pattern, String label) {}
     record RequestUpdate(String status, String reply) {}
     record UserReq(@NotBlank @Size(min = 3, max = 64) String username, @NotBlank @Size(min = 8, max = 128) String password, Role role) {}
@@ -55,14 +56,39 @@ public class AdminController {
     @PostMapping("/catalog")
     @PreAuthorize("hasRole('ADMIN')")
     public CatalogItem addCatalog(@RequestBody @Validated CatalogReq r) {
-        if (!r.wingetId().matches("[A-Za-z0-9][A-Za-z0-9._+-]{1,127}"))
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid winget id");
+        String plat = r.platform() == null || r.platform().isBlank()
+                ? "windows" : r.platform().trim().toLowerCase(Locale.ROOT);
+        if (!Set.of("windows", "android").contains(plat)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "platform must be windows or android");
+        }
         CatalogItem c = new CatalogItem();
         c.name = r.name().trim();
-        c.wingetId = r.wingetId().trim();
-        c.category = r.category() == null ? "Other" : r.category().trim();
-        catalog.save(c);
-        audit.log(Current.name(), "CATALOG_ADD", c.name, c.wingetId);
+        c.platform = plat;
+        c.category = r.category() == null || r.category().isBlank() ? "Other" : r.category().trim();
+        if ("android".equals(plat)) {
+            String pkg = r.packageName() == null ? "" : r.packageName().trim();
+            if (!pkg.matches("[A-Za-z0-9._]{2,255}")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Android packageName");
+            }
+            c.packageName = pkg;
+            if (r.apkUrl() != null && !r.apkUrl().isBlank()) {
+                String url = r.apkUrl().trim();
+                if (url.length() > 1000 || (!url.startsWith("http://") && !url.startsWith("https://"))) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "apkUrl must be an http(s) URL");
+                }
+                c.apkUrl = url;
+            }
+            catalog.save(c);
+            audit.log(Current.name(), "CATALOG_ADD", c.name, c.packageName);
+        } else {
+            String wid = r.wingetId() == null ? "" : r.wingetId().trim();
+            if (!wid.matches("[A-Za-z0-9][A-Za-z0-9._+-]{1,127}")) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid winget id");
+            }
+            c.wingetId = wid;
+            catalog.save(c);
+            audit.log(Current.name(), "CATALOG_ADD", c.name, c.wingetId);
+        }
         return c;
     }
 

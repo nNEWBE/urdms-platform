@@ -3,13 +3,17 @@ package com.urdms.urdms_controller
 import android.Manifest
 import android.app.admin.DevicePolicyManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import com.urdms.agent.AgentService
 import com.urdms.agent.ControlService
 import com.urdms.agent.EnterpriseAdminReceiver
+import com.urdms.agent.FileManagerHelper
 import com.urdms.agent.ManagedPolicyManager
 import com.urdms.agent.Prefs
 import com.urdms.agent.TelemetrySyncJobService
@@ -74,6 +78,26 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "openUsageAccess" -> { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); result.success(null) }
+                    "requestBatteryUnrestricted" -> {
+                        startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+                        result.success(null)
+                    }
+                    "openStorageAccess" -> {
+                        if (Build.VERSION.SDK_INT >= 30) {
+                            runCatching {
+                                startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                            }.onFailure {
+                                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                            }
+                        } else {
+                            requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 2)
+                        }
+                        result.success(null)
+                    }
+                    "requestCameraPermission" -> {
+                        requestPermissions(arrayOf(Manifest.permission.CAMERA), 3)
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -103,6 +127,11 @@ class MainActivity : FlutterActivity() {
         events?.success(status())
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        events?.success(status())
+    }
+
     private fun pairLink(i: Intent?): String? = i?.data?.takeIf { it.scheme == "urdms" && it.host == "pair" }?.toString()
 
     private fun status(): Map<String, Any?> = mapOf(
@@ -117,6 +146,9 @@ class MainActivity : FlutterActivity() {
         "touchControl" to (ControlService.instance != null),
         "managementMode" to EnterpriseAdminReceiver.managementMode(this),
         "usageAccess" to ManagedPolicyManager.hasUsageAccess(this),
+        "batteryUnrestricted" to (getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true),
+        "storageAccess" to FileManagerHelper.hasStorageAccess(this),
+        "cameraPermission" to (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED),
     )
 
     private fun startAgent() {

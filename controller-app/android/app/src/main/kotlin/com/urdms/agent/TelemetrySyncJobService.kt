@@ -6,6 +6,9 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -53,6 +56,17 @@ class TelemetrySyncJobService : JobService() {
         if (server.isNullOrBlank() || token.isNullOrBlank()) return false
 
         cancelled = false
+        // Watchdog: keep persistent WebSocket service alive when unrestricted or Device Owner.
+        if (Prefs.enabled(this) && AgentService.state == "stopped") {
+            val pm = getSystemService(PowerManager::class.java)
+            val dpm = EnterpriseAdminReceiver.dpm(this)
+            if (pm.isIgnoringBatteryOptimizations(packageName) || dpm.isDeviceOwnerApp(packageName)) {
+                runCatching {
+                    val svc = Intent(this, AgentService::class.java)
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc) else startService(svc)
+                }
+            }
+        }
         thread(name = "urdms-job-sync") {
             var reschedule = false
             try {

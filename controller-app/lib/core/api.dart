@@ -143,6 +143,28 @@ class Api extends ChangeNotifier {
     throw ApiException(r.statusCode, data is Map && data['message'] != null ? data['message'].toString() : 'HTTP ${r.statusCode}');
   }
 
+  /// Downloads raw bytes from an authenticated endpoint.
+  Future<Uint8List> downloadBytes(String path) async {
+    http.Response r;
+    try {
+      r = await http.get(
+        Uri.parse('$baseUrl$path'),
+        headers: {if (token != null) 'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(minutes: 5));
+    } catch (e) {
+      throw ApiException(0, 'Cannot reach server at $baseUrl ($e)');
+    }
+    if (r.statusCode >= 200 && r.statusCode < 300) return r.bodyBytes;
+    String msg = 'HTTP ${r.statusCode}';
+    if (r.body.isNotEmpty) {
+      try {
+        final d = jsonDecode(utf8.decode(r.bodyBytes));
+        if (d is Map && d['message'] != null) msg = d['message'].toString();
+      } catch (_) {}
+    }
+    throw ApiException(r.statusCode, msg);
+  }
+
   Future<dynamic> _send(String method, String path, [Object? body]) async {
     final uri = Uri.parse('$baseUrl$path');
     http.Response r;

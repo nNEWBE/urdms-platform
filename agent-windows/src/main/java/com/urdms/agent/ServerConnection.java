@@ -169,11 +169,10 @@ public final class ServerConnection {
                 String sid = m.path("sessionId").asText();
                 try {
                     RemoteSession s = new RemoteSession(sid, m.path("viewer").asText("admin"), m.path("control").asBoolean(),
-                            m.get("iceServers"), this::sendJson, () -> sessions.remove(sid));
+                            m.path("mode").asText("screen"), m.get("iceServers"), this::sendJson, () -> sessions.remove(sid));
                     sessions.put(sid, s);
                 } catch (Throwable t) {
                     Log.error("Could not start remote session", t);
-                    SessionBanner.remove(sid);
                     sendJson(Map.of("type", "signal", "sessionId", sid, "kind", "end", "error", String.valueOf(t.getMessage())));
                 }
             }

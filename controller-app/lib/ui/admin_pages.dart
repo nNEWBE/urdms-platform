@@ -18,7 +18,6 @@ class _CrudPage extends StatefulWidget {
   final String Function(Map) subtitleOf;
   final List<(String key, String label)> fields;
   final bool canEdit;
-  final IconData Function(Map)? iconOf;
   const _CrudPage({
     required this.title,
     required this.path,
@@ -28,7 +27,6 @@ class _CrudPage extends StatefulWidget {
     required this.subtitleOf,
     required this.fields,
     required this.canEdit,
-    this.iconOf,
   });
 
   @override
@@ -95,7 +93,7 @@ class _CrudPageState extends State<_CrudPage> {
               RowGroup(children: [
                 for (var n = 0; n < l.length; n++)
                   AppRow(
-                    leading: IconTile(widget.iconOf?.call(l[n]) ?? widget.icon, size: 36),
+                    leading: IconTile(widget.icon, size: 36),
                     title: widget.titleOf(l[n]),
                     subtitle: widget.subtitleOf(l[n]),
                     trailing: widget.canEdit
@@ -111,21 +109,130 @@ class _CrudPageState extends State<_CrudPage> {
   }
 }
 
-class CatalogPage extends StatelessWidget {
+class CatalogPage extends StatefulWidget {
   const CatalogPage({super.key});
 
   @override
-  Widget build(BuildContext context) => _CrudPage(
-        title: 'Approved software catalog',
-        path: '/api/catalog',
-        help: 'Only these packages can be installed remotely (via winget). Find IDs with "winget search <name>".',
-        icon: Icons.apps,
-        iconOf: _catalogIcon,
-        titleOf: (i) => i['name'],
-        subtitleOf: (i) => '${i['category'] ?? 'Software'} · ${i['wingetId']}',
-        fields: const [('name', 'Display name'), ('wingetId', 'winget package ID'), ('category', 'Category (IDE, Compiler, ...)')],
-        canEdit: Api.I.isAdmin,
-      );
+  State<CatalogPage> createState() => _CatalogPageState();
+}
+
+class _CatalogPageState extends State<CatalogPage> {
+  late Future<dynamic> _f = Api.I.get('/api/catalog');
+
+  void _reload() => setState(() => _f = Api.I.get('/api/catalog'));
+
+  @override
+  void initState() {
+    super.initState();
+    if (Api.I.isAdmin) claimShellAction(this, ShellAction(Icons.add_rounded, 'Add software', _add));
+  }
+
+  @override
+  void dispose() {
+    releaseShellAction(this);
+    super.dispose();
+  }
+
+  Future<void> _add() async {
+    String platform = 'windows';
+    final nameCtl = TextEditingController();
+    final wingetCtl = TextEditingController();
+    final pkgCtl = TextEditingController();
+    final apkCtl = TextEditingController();
+    final catCtl = TextEditingController();
+
+    final ok = await showAppDialog<bool>(
+      context,
+      title: 'Add to Approved software catalog',
+      body: StatefulBuilder(
+        builder: (c, setInner) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          DropdownButtonFormField<String>(
+            initialValue: platform,
+            decoration: const InputDecoration(labelText: 'Platform'),
+            items: const [
+              DropdownMenuItem(value: 'windows', child: Text('Windows (winget)')),
+              DropdownMenuItem(value: 'android', child: Text('Android (APK / Play Store)')),
+            ],
+            onChanged: (v) => setInner(() => platform = v ?? 'windows'),
+          ),
+          const SizedBox(height: 12),
+          AppField('Display name', controller: nameCtl),
+          const SizedBox(height: 12),
+          if (platform == 'windows')
+            AppField('winget package ID', controller: wingetCtl, mono: true, hint: 'Microsoft.VisualStudioCode')
+          else ...[
+            AppField('Android package name', controller: pkgCtl, mono: true, hint: 'org.mozilla.firefox'),
+            const SizedBox(height: 12),
+            AppField('APK URL (optional — blank opens Play Store)', controller: apkCtl, mono: true, hint: 'https://example.com/app.apk'),
+          ],
+          const SizedBox(height: 12),
+          AppField('Category (IDE, Utility, ...)', controller: catCtl),
+        ]),
+      ),
+      actions: [
+        Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c, false))),
+        Builder(builder: (c) => AppButton('Add', onPressed: () => Navigator.pop(c, true))),
+      ],
+    );
+    if (ok != true || !mounted) return;
+    await guard(
+      context,
+      () => Api.I.post('/api/catalog', {
+        'platform': platform,
+        'name': nameCtl.text.trim(),
+        'category': catCtl.text.trim(),
+        if (platform == 'windows') 'wingetId': wingetCtl.text.trim(),
+        if (platform == 'android') 'packageName': pkgCtl.text.trim(),
+        if (platform == 'android' && apkCtl.text.trim().isNotEmpty) 'apkUrl': apkCtl.text.trim(),
+      }),
+      success: 'Added',
+    );
+    _reload();
+  }
+
+  Future<void> _delete(Map item) async {
+    if (!await confirm(context, 'Remove', 'Remove "${item['name']}"?', danger: true, ok: 'Remove')) return;
+    if (!mounted) return;
+    await guard(context, () => Api.I.delete('/api/catalog/${item['id']}'), success: 'Removed');
+    _reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      floatingActionButton: Api.I.isAdmin ? _fab(context, Icons.add_rounded, 'Add', _add) : null,
+      body: FutureBuilder(
+        future: _f,
+        builder: (_, s) {
+          if (s.hasError) return EmptyState(Icons.error_outline, '${s.error}');
+          if (!s.hasData) return const Center(child: CircularProgressIndicator());
+          final l = s.data as List;
+          return ListView(padding: pagePadding(context), children: [
+            const PageHeader(
+              'Approved software catalog',
+              subtitle: 'Only these approved packages can be installed remotely on Windows (winget) or Android (APK / Play Store).',
+            ),
+            if (l.isEmpty) const EmptyState(Icons.inbox_rounded, 'Nothing here yet.'),
+            if (l.isNotEmpty)
+              RowGroup(children: [
+                for (var n = 0; n < l.length; n++)
+                  AppRow(
+                    leading: IconTile(_catalogIcon(l[n]), size: 36),
+                    title: l[n]['name'],
+                    subtitle: '${(l[n]['platform'] ?? 'windows').toString().toUpperCase()} · ${l[n]['category'] ?? 'Software'} · '
+                        '${l[n]['platform'] == 'android' ? (l[n]['packageName'] ?? '') : (l[n]['wingetId'] ?? '')}'
+                        '${l[n]['apkUrl'] != null ? ' (APK)' : ''}',
+                    trailing: Api.I.isAdmin
+                        ? IconButton(tooltip: 'Remove', icon: Icon(Icons.delete_outline_rounded, color: context.cs.onSurfaceVariant), onPressed: () => _delete(l[n]))
+                        : null,
+                  ),
+              ]),
+            const SizedBox(height: 80),
+          ]);
+        },
+      ),
+    );
+  }
 }
 
 class BlocklistPage extends StatelessWidget {
@@ -426,7 +533,7 @@ class _GrowBar extends StatelessWidget {
 
 /// Picks a recognisable icon from the package name / category (no network icon lookups needed).
 IconData _catalogIcon(Map i) {
-  final t = '${i['name']} ${i['wingetId']} ${i['category']}'.toLowerCase();
+  final t = '${i['name']} ${i['wingetId'] ?? ''} ${i['packageName'] ?? ''} ${i['category']}'.toLowerCase();
   bool has(List<String> k) => k.any(t.contains);
   if (has(['python'])) return Icons.data_object_rounded;
   if (has(['java', 'jdk', 'temurin'])) return Icons.coffee_rounded;

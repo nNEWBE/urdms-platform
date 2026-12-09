@@ -17,6 +17,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
@@ -37,6 +38,7 @@ import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Foreground service: keeps the WebSocket to the URDMS server, sends heartbeats,
@@ -52,6 +54,7 @@ class AgentService : Service() {
         const val ACTION_REVOKE_CAPTURE = "com.urdms.agent.REVOKE_CAPTURE"
         /** Turns this device's microphone off in the current voice call (extra "on" = false). */
         const val ACTION_VOICE_MIC = "com.urdms.agent.VOICE_MIC"
+        const val ACTION_CAMERA_DECLINE = "com.urdms.agent.CAMERA_DECLINE"
         private const val TAG = "URDMS"
         private const val CH_AGENT = "agent"
         private const val CH_SESSION = "session"
@@ -72,7 +75,7 @@ class AgentService : Service() {
 
     private fun publish(newState: String = state) {
         state = newState
-        sharingWith = session?.viewer
+        sharingWith = session?.viewer ?: cameraSession?.viewer
         accessApproved = host != null
         main.post { onChange?.invoke() }
     }
@@ -81,11 +84,32 @@ class AgentService : Service() {
     private val http = OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).build()
     private var ws: WebSocket? = null
     private var connected = false
+    private var connecting = false
     private var backoff = 1L
     private var stopped = false
     private val pendingSessions = mutableMapOf<String, JSONObject>()
+    private val pendingCameraSessions = mutableMapOf<String, JSONObject>()
     private var session: RtcSession? = null
+    private var cameraSession: DeviceCameraSession? = null
     private var host: CaptureHost? = null
+
+    private val reconnectRunnable = Runnable { connect() }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = reconnectNow()
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) reconnectNow()
+        }
+    }
+
+    private fun reconnectNow() {
+        main.post {
+            if (stopped || connected || connecting) return@post
+            backoff = 1L
+            main.removeCallbacks(reconnectRunnable)
+            connect()
+        }
+    }
 
     /** An EMM changed the managed configuration: re-apply the policy and restart the monitoring timers. */
     private val restrictionsReceiver = object : BroadcastReceiver() {
@@ -121,6 +145,7 @@ class AgentService : Service() {
         ManagedPolicyManager.applyDeviceOwnerPolicies(this)
         TelemetrySyncJobService.schedule(this)
         registerReceiver(restrictionsReceiver, IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED))
+        runCatching { getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkCallback) }
         startFg("Connecting to ${Prefs.server(this)}", false)
         publish("connecting")
         connect()
@@ -130,6 +155,10 @@ class AgentService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PROJECTION_RESULT) onProjectionResult(intent)
         if (intent?.action == ACTION_VOICE_MIC) session?.userMic(intent.getBooleanExtra("on", false))
+        if (intent?.action == ACTION_CAMERA_DECLINE) {
+            val sid = intent.getStringExtra("sessionId")
+            if (sid != null) onCameraConsent(sid, false)
+        }
         if (intent?.action == ACTION_REVOKE_CAPTURE) { session?.close(true); releaseHost(); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false); publish() }
         return START_STICKY
     }
@@ -139,8 +168,11 @@ class AgentService : Service() {
         instance = null
         main.removeCallbacks(heartbeatRunnable)
         main.removeCallbacks(activityRunnable)
+        main.removeCallbacks(reconnectRunnable)
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback) }
         runCatching { unregisterReceiver(restrictionsReceiver) }
         session?.close(true)
+        cameraSession?.close(true)
         releaseHost()
         ws?.close(1000, "stopped")
         publish("stopped")
@@ -160,7 +192,12 @@ class AgentService : Service() {
         val open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, CH_AGENT)
             .setSmallIcon(android.R.drawable.ic_menu_manage)
-            .setContentTitle(if (session != null || projectingNow) "Your screen is being shared" else if (host != null) "Screen access approved" else labTitle())
+            .setContentTitle(when {
+                camLive -> "Your camera is being viewed"
+                session != null || projectingNow -> "Your screen is being shared"
+                host != null -> "Screen access approved"
+                else -> labTitle()
+            })
             .setContentText(text).setContentIntent(open).setOngoing(true).build()
         if (Build.VERSION.SDK_INT >= 29) {
             var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
@@ -168,18 +205,22 @@ class AgentService : Service() {
             // While the device user has their mic on in a voice call; without this type Android 11+ records silence.
             val mic = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
             if (micLive) type = type or mic
+            val cam = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA else 0
+            if (camLive) type = type or cam
             try {
                 startForeground(NOTIF_ID, n, type)
             } catch (e: Exception) {
-                if (type and mic == 0) throw e
-                Log.w(TAG, "Microphone foreground service refused: ${e.message}")
-                startForeground(NOTIF_ID, n, type and mic.inv())
+                Log.w(TAG, "Foreground service type adjustment failed: ${e.message}")
+                val fallback = type and mic.inv() and cam.inv()
+                startForeground(NOTIF_ID, n, fallback)
             }
         } else startForeground(NOTIF_ID, n)
     }
 
     /** The device user's microphone is attached to a voice call right now. */
     private var micLive = false
+    /** The device camera is streaming to a viewer right now. */
+    private var camLive = false
 
     /** Status line of the persistent notification while a session is live. */
     private fun sessionText(s: RtcSession): String = "Shared with ${s.viewer}" + when (s.voiceState) {
@@ -191,12 +232,15 @@ class AgentService : Service() {
     // ------------------------------------------------------------ connection
 
     private fun connect() {
+        if (stopped || connected || connecting) return
         val server = Prefs.server(this) ?: return
         val token = Prefs.token(this) ?: return
+        connecting = true
+        main.removeCallbacks(reconnectRunnable)
         val url = server.replaceFirst("http", "ws") + "/ws/agent?token=" + Uri.encode(token)
         ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                connected = true; backoff = 1
+                connecting = false; connected = true; backoff = 1
                 send(JSONObject().put("type", "hello").put("hostname", "${Build.MANUFACTURER} ${Build.MODEL}")
                     .put("os", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})").put("platform", "android").put("agentVersion", "1.1.0")
                     .put("managementMode", EnterpriseAdminReceiver.managementMode(this@AgentService))
@@ -216,6 +260,7 @@ class AgentService : Service() {
     }
 
     private fun lost(code: Int, reason: String) {
+        connecting = false
         connected = false
         main.post {
             session?.close(false); session = null
@@ -223,7 +268,8 @@ class AgentService : Service() {
             if (code == 1008) { startFg("Rejected by server ($reason). Pair again.", false); publish("rejected"); return@post }
             startFg("Disconnected - retrying in ${backoff}s", false)
             publish("disconnected")
-            main.postDelayed({ connect() }, backoff * 1000)
+            main.removeCallbacks(reconnectRunnable)
+            main.postDelayed(reconnectRunnable, backoff * 1000)
             backoff = (backoff * 2).coerceAtMost(30)
         }
     }
@@ -294,13 +340,24 @@ class AgentService : Service() {
                     "privacy=${m.optString("privacyMode", "STANDARD")}, telemetry=${m.optBoolean("telemetryEnabled", true)}")
                 rescheduleMonitoring()
             }
-            "session_start" -> if (host != null) startSession(m.optString("sessionId"), m) else askConsent(m)
+            "session_start" -> {
+                if (m.optString("mode", "screen") == "camera") {
+                    startOrAskCamera(m)
+                } else if (host != null) {
+                    startSession(m.optString("sessionId"), m)
+                } else {
+                    askConsent(m)
+                }
+            }
             "signal" -> {
                 val sid = m.optString("sessionId")
-                if (m.optString("kind") == "end" && pendingSessions.remove(sid) != null) {
-                    getSystemService(NotificationManager::class.java).cancel(sid.hashCode())
+                if (m.optString("kind") == "end") {
+                    if (pendingSessions.remove(sid) != null || pendingCameraSessions.remove(sid) != null) {
+                        getSystemService(NotificationManager::class.java).cancel(sid.hashCode())
+                    }
                 }
                 if (session?.id == sid) session?.onSignal(m)
+                if (cameraSession?.id == sid) cameraSession?.onSignal(m)
             }
             "notice" -> notify(m.optString("message"))
         }
@@ -310,72 +367,77 @@ class AgentService : Service() {
         val id = m.optString("commandId")
         val action = m.optString("action")
         val args = m.optJSONObject("args") ?: JSONObject()
-        val dpm = EnterpriseAdminReceiver.dpm(this)
-        val admin = EnterpriseAdminReceiver.componentName(this)
-        val (ok, out) = try {
-            when (action) {
-                "message" -> { notify("Message from ${args.optString("from", "admin")}: ${args.optString("text")}"); true to "Notification shown" }
-                "list_apps" -> {
-                    val arr = JSONArray()
-                    val isOwner = dpm.isDeviceOwnerApp(packageName)
-                    packageManager.getInstalledApplications(0)
-                        .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
-                        .sortedBy { packageManager.getApplicationLabel(it).toString().lowercase() }
-                        .forEach {
-                            val v = runCatching { packageManager.getPackageInfo(it.packageName, 0).versionName }.getOrNull()
-                            arr.put(JSONObject().put("appKey", it.packageName).put("name", packageManager.getApplicationLabel(it).toString())
-                                .put("version", v).put("publisher", it.packageName).put("scope", "user").put("silentUninstall", isOwner))
-                        }
-                    true to arr.toString()
-                }
-                "lock" -> {
-                    val ctl = ControlService.instance
-                    if (dpm.isDeviceOwnerApp(packageName) || dpm.isAdminActive(admin)) {
-                        dpm.lockNow()
-                        ActivityLogCollector.recordPolicyEvent(this, "REMOTE_LOCK", "Device locked via DevicePolicyManager")
-                        true to "Device locked via DevicePolicyManager"
-                    } else if (ctl != null) {
-                        if (ctl.lockScreen()) true to "Screen locked" else false to "Locking needs Android 9 or newer"
-                    } else false to "Cannot lock: activate the Enterprise Device Admin, or enable the URDMS remote control (Accessibility) service, on the device"
-                }
-                "sync_telemetry" -> {
-                    val newEvents = collectAndFlushActivityLogs()
-                    val hb = TelemetryCollector.collectHeartbeat(this, ManagedPolicyManager.current(this))
-                    send(hb)
-                    true to JSONObject()
-                        .put("managementMode", hb.optString("managementMode"))
-                        .put("telemetryMode", hb.optString("telemetryMode"))
-                        .put("usageAccessGranted", hb.optBoolean("usageAccessGranted"))
-                        .put("newActivityEvents", newEvents)
-                        .put("pendingBuffer", ActivityLogBuffer.pendingCount(this))
-                        .toString()
-                }
-                "launch_app" -> {
-                    val pkg = args.optString("appKey").ifBlank { args.optString("package") }
-                    val intent = packageManager.getLaunchIntentForPackage(pkg)
-                    if (intent == null) false to "No launchable app '$pkg'"
-                    else { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true to "Launch requested (Android may ask the user while the screen is locked or the app is in the background)" }
-                }
-                "uninstall_app" -> {
-                    val pkg = args.optString("appKey")
-                    if (pkg.isBlank()) {
-                        false to "appKey is required"
-                    } else if (dpm.isDeviceOwnerApp(packageName)) {
-                        // Device Owner: silent uninstall through PackageInstaller.
-                        val pi = PendingIntent.getBroadcast(this, pkg.hashCode(), Intent("com.urdms.agent.UNINSTALL_RESULT").setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
-                        packageManager.packageInstaller.uninstall(pkg, pi.intentSender)
-                        ActivityLogCollector.recordPolicyEvent(this, "ENTERPRISE_UNINSTALL", "Silent uninstall initiated for $pkg")
-                        true to "Silent uninstall requested via Device Owner PackageInstaller"
-                    } else {
-                        // Ordinary apps cannot uninstall silently: Android asks the user to confirm.
-                        startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        true to "Uninstall prompt shown to the user on the device"
+        thread(name = "urdms-cmd-$action") {
+            val dpm = EnterpriseAdminReceiver.dpm(this)
+            val admin = EnterpriseAdminReceiver.componentName(this)
+            val (ok, out) = try {
+                when (action) {
+                    "message" -> { notify("Message from ${args.optString("from", "admin")}: ${args.optString("text")}"); true to "Notification shown" }
+                    "list_apps" -> {
+                        val arr = JSONArray()
+                        val isOwner = dpm.isDeviceOwnerApp(packageName)
+                        packageManager.getInstalledApplications(0)
+                            .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
+                            .sortedBy { packageManager.getApplicationLabel(it).toString().lowercase() }
+                            .forEach {
+                                val v = runCatching { packageManager.getPackageInfo(it.packageName, 0).versionName }.getOrNull()
+                                arr.put(JSONObject().put("appKey", it.packageName).put("name", packageManager.getApplicationLabel(it).toString())
+                                    .put("version", v).put("publisher", it.packageName).put("scope", "user").put("silentUninstall", isOwner))
+                            }
+                        true to arr.toString()
                     }
+                    "list_processes" -> AppManagerHelper.recentActiveApps(this, args.optInt("limit", 50))
+                    "lock" -> {
+                        val ctl = ControlService.instance
+                        if (dpm.isDeviceOwnerApp(packageName) || dpm.isAdminActive(admin)) {
+                            dpm.lockNow()
+                            ActivityLogCollector.recordPolicyEvent(this, "REMOTE_LOCK", "Device locked via DevicePolicyManager")
+                            true to "Device locked via DevicePolicyManager"
+                        } else if (ctl != null) {
+                            if (ctl.lockScreen()) true to "Screen locked" else false to "Locking needs Android 9 or newer"
+                        } else false to "Cannot lock: activate the Enterprise Device Admin, or enable the URDMS remote control (Accessibility) service, on the device"
+                    }
+                    "restart" -> {
+                        if (dpm.isDeviceOwnerApp(packageName)) {
+                            ActivityLogCollector.recordPolicyEvent(this, "REMOTE_REBOOT", "Reboot triggered via DevicePolicyManager")
+                            main.postDelayed({ runCatching { dpm.reboot(admin) } }, 1000)
+                            true to "Device rebooting via DevicePolicyManager"
+                        } else {
+                            false to "Remote reboot requires Device Owner mode"
+                        }
+                    }
+                    "sync_telemetry" -> {
+                        val newEvents = collectAndFlushActivityLogs()
+                        val hb = TelemetryCollector.collectHeartbeat(this, ManagedPolicyManager.current(this))
+                        send(hb)
+                        true to JSONObject()
+                            .put("managementMode", hb.optString("managementMode"))
+                            .put("telemetryMode", hb.optString("telemetryMode"))
+                            .put("usageAccessGranted", hb.optBoolean("usageAccessGranted"))
+                            .put("newActivityEvents", newEvents)
+                            .put("pendingBuffer", ActivityLogBuffer.pendingCount(this))
+                            .toString()
+                    }
+                    "launch_app" -> {
+                        val pkg = args.optString("packageName").ifBlank { args.optString("appKey").ifBlank { args.optString("package") } }
+                        val intent = packageManager.getLaunchIntentForPackage(pkg)
+                        if (intent == null) false to "No launchable app '$pkg'"
+                        else { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true to "Launch requested for $pkg" }
+                    }
+                    "install_app" -> AppManagerHelper.installApp(this, args)
+                    "uninstall_app" -> AppManagerHelper.uninstallApp(this, args.optString("appKey"))
+                    "batch_uninstall" -> AppManagerHelper.batchUninstall(this, args.optJSONArray("appKeys"))
+                    "list_files" -> FileManagerHelper.listFiles(this, args.optString("path", ""))
+                    "mkdir" -> FileManagerHelper.mkdir(args.optString("path", ""))
+                    "delete_file" -> FileManagerHelper.deleteFile(args.optString("path", ""))
+                    "pull_file" -> FileManagerHelper.pullFile(this, args.optString("transferId", ""), args.optString("path", ""))
+                    "upload_file" -> FileManagerHelper.uploadFile(this, args.optString("transferId", ""),
+                        args.optString("targetDir", ""), args.optString("filename", ""), args.optString("sha256", ""))
+                    else -> false to "'$action' is not supported on Android"
                 }
-                else -> false to "'$action' is not supported on Android (shutdown, restart, process control and silent install need Device Owner mode)"
-            }
-        } catch (e: Exception) { false to (e.message ?: e.toString()) }
-        send(JSONObject().put("type", "command_result").put("commandId", id).put("action", action).put("ok", ok).put("output", out))
+            } catch (e: Exception) { false to (e.message ?: e.toString()) }
+            send(JSONObject().put("type", "command_result").put("commandId", id).put("action", action).put("ok", ok).put("output", out))
+        }
     }
 
     private fun notify(text: String) {
@@ -392,7 +454,10 @@ class AgentService : Service() {
         val pi = PendingIntent.getActivity(this, sid.hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(this, CH_SESSION).setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("${m.optString("viewer")} wants to ${if (m.optBoolean("control")) "control" else "view"} your screen")
-            .setContentText("Tap to review and allow").setContentIntent(pi).setAutoCancel(true).build()
+            .setContentText("Tap to review and allow").setContentIntent(pi)
+            .addAction(Notification.Action.Builder(null, "Allow", pi).build())
+            .setCategory(Notification.CATEGORY_CALL)
+            .setAutoCancel(true).build()
         getSystemService(NotificationManager::class.java).notify(sid.hashCode(), n)
     }
 
@@ -470,10 +535,29 @@ class AgentService : Service() {
         return dm.widthPixels to dm.heightPixels
     }
 
-    /** Capture size: long side up to 2160 px (about native on most phones), even numbers, never upscaled. */
+    /** Builds WebRTC ICE servers from signaling payload plus public STUN fallbacks for P2P NAT traversal. */
+    private fun buildIceServers(ice: JSONArray): List<PeerConnection.IceServer> {
+        val out = (0 until ice.length()).map { i ->
+            val s = ice.getJSONObject(i)
+            val urls = s.opt("urls")
+            val list = when (urls) {
+                is JSONArray -> (0 until urls.length()).map { urls.getString(it) }
+                is JSONObject -> urls.keys().asSequence().map { urls.getString(it) }.toList()
+                else -> listOf(urls.toString())
+            }
+            PeerConnection.IceServer.builder(list)
+                .setUsername(s.optString("username", ""))
+                .setPassword(s.optString("credential", ""))
+                .createIceServer()
+        }.toMutableList()
+        out.add(PeerConnection.IceServer.builder(listOf("stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478")).createIceServer())
+        return out
+    }
+
+    /** Capture size: long side up to 1600 px, even numbers, never upscaled. */
     private fun captureSize(div: Int = 1): Pair<Int, Int> {
         val (w, h) = screenPx()
-        val scale = minOf(1f, 2160f / maxOf(w, h).coerceAtLeast(1)) / div
+        val scale = minOf(1f, 1600f / maxOf(w, h).coerceAtLeast(1)) / div
         return ((w * scale).toInt() and 1.inv()).coerceAtLeast(2) to ((h * scale).toInt() and 1.inv()).coerceAtLeast(2)
     }
 
@@ -529,7 +613,7 @@ class AgentService : Service() {
             main.postDelayed(object : Runnable {
                 override fun run() {
                     if (released) return
-                    if (active) apply(captureSize(), 60)
+                    if (active) apply(captureSize(), 30)
                     main.postDelayed(this, 700)
                 }
             }, 700)
@@ -546,7 +630,7 @@ class AgentService : Service() {
         fun setActive(on: Boolean) {
             if (released) return
             active = on
-            if (on) apply(captureSize(), 60) else apply(captureSize(6), 1)
+            if (on) apply(captureSize(), 30) else apply(captureSize(6), 1)
         }
 
         fun release() {
@@ -591,25 +675,26 @@ class AgentService : Service() {
             val factory = host.factory
             val track = host.track
 
-            val servers = (0 until ice.length()).map { i ->
-                val s = ice.getJSONObject(i)
-                val urls = s.opt("urls")
-                val list = when (urls) {
-                    is JSONArray -> (0 until urls.length()).map { urls.getString(it) }
-                    is JSONObject -> urls.keys().asSequence().map { urls.getString(it) }.toList() // index-keyed map from older servers
-                    else -> listOf(urls.toString())
-                }
-                PeerConnection.IceServer.builder(list).setUsername(s.optString("username", "")).setPassword(s.optString("credential", "")).createIceServer()
-            }
+            val servers = buildIceServers(ice)
             val cfg = PeerConnection.RTCConfiguration(servers).apply { sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN }
             pc = factory.createPeerConnection(cfg, object : PeerConnection.Observer {
                 override fun onIceCandidate(c: IceCandidate) = signal("ice", JSONObject().put("candidate",
                     JSONObject().put("candidate", c.sdp).put("sdpMid", c.sdpMid).put("sdpMLineIndex", c.sdpMLineIndex)))
                 override fun onConnectionChange(s: PeerConnection.PeerConnectionState) {
-                    if (s == PeerConnection.PeerConnectionState.FAILED) main.post { close(true) }
+                    Log.i(TAG, "session $id peer state: $s")
+                    if (s == PeerConnection.PeerConnectionState.FAILED) {
+                        signal("end", JSONObject().put("error", "Peer-to-peer connection failed (check network / TURN relay)"))
+                        main.post { close(false) }
+                    }
                 }
                 override fun onSignalingChange(s: PeerConnection.SignalingState) {}
-                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {}
+                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
+                    Log.i(TAG, "session $id ice state: $s")
+                    if (s == PeerConnection.IceConnectionState.FAILED) {
+                        signal("end", JSONObject().put("error", "ICE connection failed (mobile/Wi-Fi NAT blocked peer-to-peer)"))
+                        main.post { close(false) }
+                    }
+                }
                 override fun onIceConnectionReceivingChange(b: Boolean) {}
                 override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {}
                 override fun onIceCandidatesRemoved(c: Array<out IceCandidate>) {}
@@ -620,15 +705,13 @@ class AgentService : Service() {
                 override fun onAddTrack(r: RtpReceiver, s: Array<out MediaStream>) {}
             })!!
             val sender = pc.addTrack(track, listOf("desktop"))
-            // Screen content needs bitrate for sharp text: allow up to 16 Mbps. Remote control is judged on
-            // smoothness, so when the link cannot carry that, scale the picture down and hold the frame rate.
             runCatching {
                 val p = sender.parameters
                 p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
                 p.encodings.forEach {
-                    it.maxBitrateBps = 16_000_000
-                    it.minBitrateBps = 3_000_000
-                    it.maxFramerate = 60
+                    it.maxBitrateBps = 8_000_000
+                    it.minBitrateBps = 250_000
+                    it.maxFramerate = 30
                     it.networkPriority = 3 // PRIORITY_HIGH: video before anything else on the connection
                 }
                 sender.parameters = p
@@ -658,8 +741,21 @@ class AgentService : Service() {
             }
             pc.createOffer(object : SdpAdapter() {
                 override fun onCreateSuccess(d: SessionDescription) {
-                    pc.setLocalDescription(SdpAdapter(), d)
-                    signal("offer", JSONObject().put("sdp", d.description))
+                    pc.setLocalDescription(object : SdpAdapter() {
+                        override fun onSetSuccess() {
+                            signal("offer", JSONObject().put("sdp", d.description))
+                        }
+                        override fun onSetFailure(e: String?) {
+                            Log.w(TAG, "session $id setLocalDescription failed: $e")
+                            signal("end", JSONObject().put("error", "SDP setup failed: ${e ?: "unknown"}"))
+                            main.post { close(false) }
+                        }
+                    }, d)
+                }
+                override fun onCreateFailure(e: String?) {
+                    Log.w(TAG, "session $id createOffer failed: $e")
+                    signal("end", JSONObject().put("error", "Offer failed: ${e ?: "unknown"}"))
+                    main.post { close(false) }
                 }
             }, MediaConstraints())
         }
@@ -858,6 +954,296 @@ class AgentService : Service() {
             if (voiceOn) { voiceOn = false; voiceState = "off"; routeToSpeaker(false); cancelVoiceNotification() }
             runCatching { pc.close() }
             Log.i(TAG, "session $id closed")
+            onClosed()
+        }
+    }
+
+    // ------------------------------------------------------------ camera streaming
+
+    private fun startOrAskCamera(m: JSONObject) {
+        val sid = m.optString("sessionId")
+        val viewer = m.optString("viewer", "The administrator")
+        val hasPerm = checkSelfPermission(android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val isDeviceOwner = EnterpriseAdminReceiver.dpm(this).isDeviceOwnerApp(packageName)
+        if (hasPerm && isDeviceOwner) {
+            // Device Owner apps with pre-granted CAMERA permission can elevate camera FGS without waiting on dialog.
+            if (tryStartCameraForeground(viewer)) {
+                startCameraSession(sid, m)
+                return
+            }
+        }
+        askCameraConsent(sid, viewer, m)
+    }
+
+    private fun askCameraConsent(sid: String, viewer: String, req: JSONObject) {
+        pendingCameraSessions[sid] = req
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        fun actIntent(code: Int, mode: String) = PendingIntent.getActivity(this, sid.hashCode() + code,
+            Intent(this, CameraActivity::class.java)
+                .putExtra("sessionId", sid)
+                .putExtra("viewer", viewer)
+                .putExtra("mode", mode)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
+        val decline = PendingIntent.getService(this, sid.hashCode() + 3,
+            Intent(this, AgentService::class.java).setAction(ACTION_CAMERA_DECLINE).putExtra("sessionId", sid), flags)
+        val n = Notification.Builder(this, CH_SESSION).setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle("$viewer wants to view your camera")
+            .setContentText("Tap to review and allow camera access")
+            .setContentIntent(actIntent(1, "ask"))
+            .addAction(Notification.Action.Builder(null, "Allow camera", actIntent(2, "allow")).build())
+            .addAction(Notification.Action.Builder(null, "Decline", decline).build())
+            .setAutoCancel(true).build()
+        getSystemService(NotificationManager::class.java).notify(sid.hashCode(), n)
+    }
+
+    fun onCameraConsent(sid: String, allowed: Boolean) {
+        getSystemService(NotificationManager::class.java).cancel(sid.hashCode())
+        val req = pendingCameraSessions.remove(sid) ?: return
+        if (!allowed) {
+            send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", "User declined camera access"))
+            return
+        }
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", "Camera permission denied"))
+            return
+        }
+        if (!tryStartCameraForeground(req.optString("viewer", "The administrator"))) {
+            send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", "Android blocked background camera foreground service"))
+            return
+        }
+        startCameraSession(sid, req)
+    }
+
+    private fun tryStartCameraForeground(viewer: String): Boolean {
+        camLive = true
+        return try {
+            val launch = packageManager.getLaunchIntentForPackage(packageName) ?: Intent()
+            val open = PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
+            val n = Notification.Builder(this, CH_AGENT)
+                .setSmallIcon(android.R.drawable.ic_menu_camera)
+                .setContentTitle("Your camera is being viewed")
+                .setContentText("Camera shared with $viewer")
+                .setContentIntent(open)
+                .setOngoing(true)
+                .build()
+            if (Build.VERSION.SDK_INT >= 30) {
+                var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+                if (host != null) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                if (micLive) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                startForeground(NOTIF_ID, n, type)
+            } else {
+                startForeground(NOTIF_ID, n)
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Camera foreground service failed: ${e.message}")
+            camLive = false
+            false
+        }
+    }
+
+    private fun startCameraSession(sid: String, req: JSONObject) {
+        replacingCamera = true
+        cameraSession?.close(true)
+        replacingCamera = false
+        val viewer = req.optString("viewer", "admin")
+        cameraSession = try {
+            DeviceCameraSession(this, sid, viewer, req.optJSONArray("iceServers") ?: JSONArray()) { cameraSessionEnded() }
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start camera session $sid", e)
+            send(JSONObject().put("type", "signal").put("sessionId", sid).put("kind", "end").put("error", e.message ?: e.toString()))
+            cameraSessionEnded()
+            null
+        }
+        publish()
+    }
+
+    private var replacingCamera = false
+
+    private fun cameraSessionEnded() {
+        cameraSession = null
+        if (replacingCamera) return
+        camLive = false
+        if (!stopped) startFg(if (session != null) sessionText(session!!) else if (host != null) "Screen access approved, waiting for a viewer" else if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", session != null)
+        publish()
+    }
+
+    inner class DeviceCameraSession(
+        private val service: AgentService,
+        val id: String,
+        val viewer: String,
+        ice: JSONArray,
+        private val onClosed: () -> Unit,
+    ) {
+        private val egl: EglBase = EglBase.create()
+        private val factory: PeerConnectionFactory
+        private val capturer: CameraVideoCapturer
+        private val surfaceHelper: SurfaceTextureHelper
+        private val videoSource: VideoSource
+        private val videoTrack: VideoTrack
+        private val pc: PeerConnection
+        private var inputCh: DataChannel? = null
+        private val cameraList = mutableListOf<JSONObject>()
+        private var activeCameraId: String
+        private var remoteSet = false
+        private val pendingIce = mutableListOf<IceCandidate>()
+        private var closed = false
+
+        init {
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(service).createInitializationOptions())
+            factory = PeerConnectionFactory.builder()
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
+                .createPeerConnectionFactory()
+
+            val enumerator = Camera2Enumerator(service)
+            val names = enumerator.deviceNames
+            if (names.isEmpty()) {
+                factory.dispose(); egl.release()
+                throw IllegalStateException("No camera found on this device")
+            }
+            for (n in names) {
+                val facing = when {
+                    enumerator.isFrontFacing(n) -> "front"
+                    enumerator.isBackFacing(n) -> "back"
+                    else -> "external"
+                }
+                val label = when (facing) {
+                    "front" -> "Front camera ($n)"
+                    "back" -> "Back camera ($n)"
+                    else -> "Camera $n"
+                }
+                cameraList.add(JSONObject().put("id", n).put("name", label).put("facing", facing))
+            }
+            activeCameraId = names.firstOrNull { enumerator.isBackFacing(it) } ?: names[0]
+            capturer = enumerator.createCapturer(activeCameraId, null)
+                ?: run { factory.dispose(); egl.release(); throw IllegalStateException("Could not open camera") }
+            surfaceHelper = SurfaceTextureHelper.create("cam-capture", egl.eglBaseContext)
+            videoSource = factory.createVideoSource(false)
+            capturer.initialize(surfaceHelper, service, videoSource.capturerObserver)
+            try {
+                capturer.startCapture(1280, 720, 30)
+            } catch (_: Exception) {
+                capturer.startCapture(640, 480, 15)
+            }
+            videoTrack = factory.createVideoTrack("camera", videoSource)
+
+            val servers = buildIceServers(ice)
+            val cfg = PeerConnection.RTCConfiguration(servers).apply { sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN }
+            pc = factory.createPeerConnection(cfg, object : PeerConnection.Observer {
+                override fun onIceCandidate(c: IceCandidate) = signal("ice", JSONObject().put("candidate",
+                    JSONObject().put("candidate", c.sdp).put("sdpMid", c.sdpMid).put("sdpMLineIndex", c.sdpMLineIndex)))
+                override fun onConnectionChange(s: PeerConnection.PeerConnectionState) {
+                    if (s == PeerConnection.PeerConnectionState.FAILED) {
+                        signal("end", JSONObject().put("error", "Camera peer-to-peer connection failed"))
+                        main.post { close(false) }
+                    }
+                }
+                override fun onSignalingChange(s: PeerConnection.SignalingState) {}
+                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState) {
+                    if (s == PeerConnection.IceConnectionState.FAILED) {
+                        signal("end", JSONObject().put("error", "Camera ICE connection failed"))
+                        main.post { close(false) }
+                    }
+                }
+                override fun onIceConnectionReceivingChange(b: Boolean) {}
+                override fun onIceGatheringChange(s: PeerConnection.IceGatheringState) {}
+                override fun onIceCandidatesRemoved(c: Array<out IceCandidate>) {}
+                override fun onAddStream(s: MediaStream) {}
+                override fun onRemoveStream(s: MediaStream) {}
+                override fun onDataChannel(d: DataChannel) {}
+                override fun onRenegotiationNeeded() {}
+                override fun onAddTrack(r: RtpReceiver, s: Array<out MediaStream>) {}
+            })!!
+            pc.addTrack(videoTrack, listOf("desktop"))
+            val input = pc.createDataChannel("input", DataChannel.Init())
+            inputCh = input
+            input.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(p: Long) {}
+                override fun onStateChange() {
+                    if (input.state() == DataChannel.State.OPEN) {
+                        sendChannel(JSONObject().put("t", "info").put("control", false).put("mode", "camera"))
+                        sendCameras()
+                    }
+                }
+                override fun onMessage(b: DataChannel.Buffer) {
+                    val bytes = ByteArray(b.data.remaining()).also { b.data.get(it) }
+                    val msg = runCatching { JSONObject(String(bytes)) }.getOrNull() ?: return
+                    if (msg.optString("t") == "camera_switch") {
+                        main.post { switchCamera(msg.optString("id")) }
+                    }
+                }
+            })
+            pc.createOffer(object : SdpAdapter() {
+                override fun onCreateSuccess(d: SessionDescription) {
+                    pc.setLocalDescription(object : SdpAdapter() {
+                        override fun onSetSuccess() {
+                            signal("offer", JSONObject().put("sdp", d.description))
+                        }
+                        override fun onSetFailure(e: String?) {
+                            signal("end", JSONObject().put("error", "Camera SDP failed: ${e ?: "unknown"}"))
+                            main.post { close(false) }
+                        }
+                    }, d)
+                }
+            }, MediaConstraints())
+        }
+
+        private fun signal(kind: String, extra: JSONObject) {
+            extra.put("type", "signal").put("sessionId", id).put("kind", kind)
+            service.send(extra)
+        }
+
+        private fun sendChannel(o: JSONObject) {
+            val ch = inputCh ?: return
+            if (ch.state() != DataChannel.State.OPEN) return
+            ch.send(DataChannel.Buffer(ByteBuffer.wrap(o.toString().toByteArray()), false))
+        }
+
+        private fun sendCameras() {
+            sendChannel(JSONObject().put("t", "cameras").put("active", activeCameraId).put("list", JSONArray(cameraList)))
+        }
+
+        private fun switchCamera(targetId: String) {
+            if (closed || targetId.isBlank()) return
+            capturer.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFront: Boolean) {
+                    activeCameraId = targetId
+                    sendCameras()
+                }
+                override fun onCameraSwitchError(err: String?) {
+                    Log.w(TAG, "Camera switch error: $err")
+                }
+            }, targetId)
+        }
+
+        fun onSignal(m: JSONObject) {
+            when (m.optString("kind")) {
+                "answer" -> pc.setRemoteDescription(object : SdpAdapter() {
+                    override fun onSetSuccess() { main.post { remoteSet = true; pendingIce.forEach { pc.addIceCandidate(it) }; pendingIce.clear() } }
+                }, SessionDescription(SessionDescription.Type.ANSWER, m.optString("sdp")))
+                "ice" -> m.optJSONObject("candidate")?.let {
+                    val c = IceCandidate(it.optString("sdpMid"), it.optInt("sdpMLineIndex"), it.optString("candidate"))
+                    if (remoteSet) pc.addIceCandidate(c) else pendingIce.add(c)
+                }
+                "end" -> close(false)
+            }
+        }
+
+        fun close(notify: Boolean) {
+            if (closed) return
+            closed = true
+            if (notify) signal("end", JSONObject())
+            runCatching { pc.close() }
+            runCatching { capturer.stopCapture() }
+            runCatching { capturer.dispose() }
+            runCatching { surfaceHelper.dispose() }
+            runCatching { videoTrack.dispose() }
+            runCatching { videoSource.dispose() }
+            runCatching { factory.dispose() }
+            runCatching { egl.release() }
+            Log.i(TAG, "camera session $id closed")
             onClosed()
         }
     }

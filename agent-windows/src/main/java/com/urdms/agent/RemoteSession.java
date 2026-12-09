@@ -3,12 +3,16 @@ package com.urdms.agent;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.onvoid.webrtc.*;
+import dev.onvoid.webrtc.media.MediaDevices;
 import dev.onvoid.webrtc.media.MediaType;
 import dev.onvoid.webrtc.media.audio.AudioOptions;
 import dev.onvoid.webrtc.media.audio.AudioTrack;
 import dev.onvoid.webrtc.media.audio.AudioTrackSource;
+import dev.onvoid.webrtc.media.video.VideoCaptureCapability;
 import dev.onvoid.webrtc.media.video.VideoContentHint;
 import dev.onvoid.webrtc.media.video.VideoDesktopSource;
+import dev.onvoid.webrtc.media.video.VideoDevice;
+import dev.onvoid.webrtc.media.video.VideoDeviceSource;
 import dev.onvoid.webrtc.media.video.VideoTrack;
 import dev.onvoid.webrtc.media.video.desktop.DesktopSource;
 import dev.onvoid.webrtc.media.video.desktop.ScreenCapturer;
@@ -35,10 +39,14 @@ public final class RemoteSession {
 
     private final String id;
     private final boolean control;
+    private final String mode;
     private final Consumer<Map<String, Object>> signalOut;
     private final Runnable onClosed;
     private RTCPeerConnection pc;
     private VideoDesktopSource source;
+    private VideoDeviceSource camSource;
+    private List<VideoDevice> cameras = List.of();
+    private volatile String activeCameraId;
     private VideoTrack track;
     private RTCRtpSender sender;
     private RTCDataChannel input;
@@ -60,7 +68,6 @@ public final class RemoteSession {
     // no renegotiation, but no microphone is attached - and so none is opened - until the person
     // at this PC clicks "Allow microphone".
     private final String viewer;
-    private final String bannerText;
     private final Object voiceLock = new Object();
     private RTCRtpTransceiver audio;
     private AudioTrack micTrack;
@@ -70,13 +77,17 @@ public final class RemoteSession {
 
     public RemoteSession(String id, String viewer, boolean control, JsonNode iceServers,
                          Consumer<Map<String, Object>> signalOut, Runnable onClosed) {
+        this(id, viewer, control, "screen", iceServers, signalOut, onClosed);
+    }
+
+    public RemoteSession(String id, String viewer, boolean control, String mode, JsonNode iceServers,
+                         Consumer<Map<String, Object>> signalOut, Runnable onClosed) {
         this.id = id;
         this.viewer = viewer;
-        this.control = control;
+        this.mode = "camera".equalsIgnoreCase(mode) ? "camera" : "screen";
+        this.control = "screen".equals(this.mode) && control;
         this.signalOut = signalOut;
         this.onClosed = onClosed;
-        this.bannerText = (control ? "Remote control by " : "Screen viewed by ") + viewer;
-        SessionBanner.add(id, bannerText);
         start(iceServers);
     }
 
@@ -118,26 +129,39 @@ public final class RemoteSession {
             }
         });
 
-        // Screen source: one monitor -> that monitor; several -> full virtual desktop (id -1),
-        // which matches InputInjector's virtual-desk coordinate space.
-        ScreenCapturer capturer = new ScreenCapturer();
-        List<DesktopSource> screens = capturer.getDesktopSources();
-        capturer.dispose();
-        long sourceId = screens.size() == 1 ? screens.get(0).id : -1;
-        VideoTuning.acquireFineTimer();
-        fineTimer = true;
-        source = new VideoDesktopSource();
-        VideoTuning.configureSource(source, VIDEO);
-        source.setSourceId(sourceId, false);
-        source.start();
+        if ("camera".equals(mode)) {
+            cameras = MediaDevices.getVideoCaptureDevices();
+            if (cameras == null || cameras.isEmpty()) {
+                throw new IllegalStateException("No camera found on this PC");
+            }
+            VideoDevice first = cameras.get(0);
+            camSource = openCameraSource(first);
+            activeCameraId = first.getDescriptor();
+            track = factory().createVideoTrack("camera", camSource);
+            track.setContentHint(VideoContentHint.MOTION);
+            sender = pc.addTrack(track, List.of("desktop"));
+        } else {
+            // Screen source: one monitor -> that monitor; several -> full virtual desktop (id -1),
+            // which matches InputInjector's virtual-desk coordinate space.
+            ScreenCapturer capturer = new ScreenCapturer();
+            List<DesktopSource> screens = capturer.getDesktopSources();
+            capturer.dispose();
+            long sourceId = screens.size() == 1 ? screens.get(0).id : -1;
+            VideoTuning.acquireFineTimer();
+            fineTimer = true;
+            source = new VideoDesktopSource();
+            VideoTuning.configureSource(source, VIDEO);
+            source.setSourceId(sourceId, false);
+            source.start();
 
-        track = factory().createVideoTrack("screen", source);
-        // DETAIL/TEXT put libwebrtc in screen-share mode, which spends its budget on a sharp still
-        // picture and throttles the frame rate - the main reason control used to feel sluggish here.
-        // MOTION encodes as realtime video, which is what the Android agent already does.
-        track.setContentHint(VideoContentHint.MOTION);
-        sender = pc.addTrack(track, List.of("desktop"));
-        VideoTuning.prepareSender(factory(), pc, sender, VIDEO);
+            track = factory().createVideoTrack("screen", source);
+            // DETAIL/TEXT put libwebrtc in screen-share mode, which spends its budget on a sharp still
+            // picture and throttles the frame rate - the main reason control used to feel sluggish here.
+            // MOTION encodes as realtime video, which is what the Android agent already does.
+            track.setContentHint(VideoContentHint.MOTION);
+            sender = pc.addTrack(track, List.of("desktop"));
+            VideoTuning.prepareSender(factory(), pc, sender, VIDEO);
+        }
 
         if (control && VideoTuning.audioAvailable()) {
             RTCRtpTransceiverInit a = new RTCRtpTransceiverInit();
@@ -215,16 +239,22 @@ public final class RemoteSession {
             @Override public void onStateChange() {
                 if (ch == input && ch.getState() == RTCDataChannelState.OPEN) {
                     Rectangle r = SystemInfo.virtualDesktop();
-                    send(Map.of("t", "info", "control", control, "monitors", SystemInfo.monitorCount(),
+                    send(Map.of("t", "info", "control", control, "mode", mode, "monitors", SystemInfo.monitorCount(),
                             "width", r.width, "height", r.height));
+                    if ("camera".equals(mode)) sendCameraList();
                 }
             }
             @Override public void onMessage(RTCDataChannelBuffer buf) {
-                if (!control) return; // view-only sessions ignore all input
                 try {
                     byte[] b = new byte[buf.data.remaining()];
                     buf.data.get(b);
-                    handleInput(JSON.readTree(b));
+                    JsonNode msg = JSON.readTree(b);
+                    if ("camera".equals(mode) && "camera_switch".equals(msg.path("t").asText())) {
+                        switchCamera(msg.path("id").asText());
+                        return;
+                    }
+                    if (!control) return; // view-only sessions ignore all input
+                    handleInput(msg);
                 } catch (Exception e) {
                     Log.warn("Bad input message: " + e.getMessage());
                 }
@@ -270,14 +300,12 @@ public final class RemoteSession {
             if (on) {
                 voicePanel = new VoicePanel(viewer, this::setMic);
                 voicePanel.ask();
-                SessionBanner.add(id, bannerText + "  ·  voice call (your mic is off)");
                 send(Map.of("t", "voice", "state", "asking"));
                 Log.info("Session " + id + ": voice call started by " + viewer);
             } else {
                 setMicLocked(false);
                 if (voicePanel != null) voicePanel.close();
                 voicePanel = null;
-                SessionBanner.add(id, bannerText);
                 send(Map.of("t", "voice", "state", "off"));
                 Log.info("Session " + id + ": voice call ended");
             }
@@ -292,7 +320,6 @@ public final class RemoteSession {
             if (voicePanel != null) {
                 if (micOn) voicePanel.showMicOn(); else voicePanel.showMicOff();
             }
-            SessionBanner.add(id, bannerText + (micOn ? "  ·  voice call (your mic is ON)" : "  ·  voice call (your mic is off)"));
             send(Map.of("t", "voice", "state", micOn ? "mic_on" : "listen_only"));
         }
     }
@@ -412,16 +439,63 @@ public final class RemoteSession {
             fineTimer = false;
             VideoTuning.releaseFineTimer();
         }
-        SessionBanner.remove(id);
         // Release native resources off the WebRTC callback thread.
         Thread.ofPlatform().daemon().start(() -> {
             try { if (input != null) { input.unregisterObserver(); input.close(); input.dispose(); } } catch (Exception ignored) { }
             try { if (mouse != null) { mouse.unregisterObserver(); mouse.close(); mouse.dispose(); } } catch (Exception ignored) { }
             try { if (pc != null) pc.close(); } catch (Exception ignored) { }
             try { if (source != null) { source.stop(); source.dispose(); } } catch (Exception ignored) { }
+            try { if (camSource != null) { camSource.stop(); camSource.dispose(); } } catch (Exception ignored) { }
             try { if (track != null) track.dispose(); } catch (Exception ignored) { }
         });
         Log.info("Session " + id + " closed");
         onClosed.run();
+    }
+
+    private VideoDeviceSource openCameraSource(VideoDevice dev) {
+        VideoDeviceSource src = new VideoDeviceSource();
+        src.setVideoCaptureDevice(dev);
+        List<VideoCaptureCapability> caps = MediaDevices.getVideoCaptureCapabilities(dev);
+        if (caps != null && !caps.isEmpty()) {
+            VideoCaptureCapability best = caps.stream()
+                    .filter(c -> c.width <= 1280 && c.height <= 720 && c.frameRate <= 30)
+                    .max(Comparator.comparingInt((VideoCaptureCapability c) -> c.width * c.height)
+                            .thenComparingInt(c -> c.frameRate))
+                    .orElse(caps.get(0));
+            src.setVideoCaptureCapability(best);
+        }
+        src.start();
+        return src;
+    }
+
+    private void sendCameraList() {
+        List<Map<String, String>> list = new ArrayList<>();
+        for (VideoDevice d : cameras) {
+            list.add(Map.of("id", d.getDescriptor(), "name", d.getName()));
+        }
+        send(Map.of("t", "cameras", "active", activeCameraId == null ? "" : activeCameraId, "list", list));
+    }
+
+    private synchronized void switchCamera(String targetId) {
+        if (closed || !"camera".equals(mode) || targetId == null || targetId.isBlank()) return;
+        VideoDevice match = cameras.stream().filter(d -> d.getDescriptor().equals(targetId)).findFirst().orElse(null);
+        if (match == null) return;
+        try {
+            VideoDeviceSource nextSrc = openCameraSource(match);
+            VideoTrack nextTrack = factory().createVideoTrack("camera", nextSrc);
+            nextTrack.setContentHint(VideoContentHint.MOTION);
+            sender.replaceTrack(nextTrack);
+            VideoDeviceSource oldSrc = camSource;
+            VideoTrack oldTrack = track;
+            camSource = nextSrc;
+            track = nextTrack;
+            activeCameraId = match.getDescriptor();
+            if (oldTrack != null) try { oldTrack.dispose(); } catch (Exception ignored) { }
+            if (oldSrc != null) try { oldSrc.stop(); oldSrc.dispose(); } catch (Exception ignored) { }
+            sendCameraList();
+            Log.info("Session " + id + ": switched camera to " + match.getName());
+        } catch (Exception e) {
+            Log.warn("Camera switch failed: " + e.getMessage());
+        }
     }
 }

@@ -101,6 +101,7 @@ public class Hub {
             if (c.get("urls") instanceof Map<?, ?> m) c.put("urls", new ArrayList<>(m.values()));
             out.add(c);
         }
+        out.add(Map.of("urls", List.of("stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478")));
         return out;
     }
 
@@ -442,7 +443,8 @@ public class Hub {
         if (c == null) return;
         String type = m.path("type").asText();
         switch (type) {
-            case "open_session" -> openSession(c, raw.getId(), m.path("deviceId").asLong(), m.path("control").asBoolean(false));
+            case "open_session" -> openSession(c, raw.getId(), m.path("deviceId").asLong(),
+                    m.path("control").asBoolean(false), m.path("mode").asText("screen"));
             case "signal" -> {
                 RemoteSession s = sessions.get(m.path("sessionId").asText());
                 if (s == null || !s.consoleWsId().equals(raw.getId())) return;
@@ -456,25 +458,34 @@ public class Hub {
         }
     }
 
-    private void openSession(Console c, String wsId, long deviceId, boolean control) {
+    private void openSession(Console c, String wsId, long deviceId, boolean control, String mode) {
+        String sessionMode = "camera".equalsIgnoreCase(mode) ? "camera" : "screen";
+        boolean wantControl = "screen".equals(sessionMode) && control;
         Device d = devices.findById(deviceId).orElse(null);
         if (d == null || !isOnline(deviceId)) {
             send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Device is offline"));
             return;
         }
-        if (control && !c.user().atLeast(Role.OPERATOR)) {
+        if (wantControl && !c.user().atLeast(Role.OPERATOR)) {
             send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Your role can only view, not control"));
             return;
         }
+        if ("camera".equals(sessionMode) && !c.user().atLeast(Role.OPERATOR)) {
+            send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Camera access requires operator or admin role"));
+            return;
+        }
         String id = UUID.randomUUID().toString();
-        RemoteSession s = new RemoteSession(id, deviceId, wsId, c.user().username(), control);
+        RemoteSession s = new RemoteSession(id, deviceId, wsId, c.user().username(), wantControl);
         sessions.put(id, s);
         live(deviceId).activeSessions++;
-        send(c.ws(), Map.of("type", "session_created", "sessionId", id, "deviceId", deviceId, "control", control,
-                "iceServers", iceServers()));
+        send(c.ws(), Map.of("type", "session_created", "sessionId", id, "deviceId", deviceId, "control", wantControl,
+                "mode", sessionMode, "iceServers", iceServers()));
         sendToAgent(deviceId, Map.of("type", "session_start", "sessionId", id, "viewer", c.user().username(),
-                "control", control, "iceServers", iceServers()));
-        audit.log(c.user().username(), control ? "REMOTE_CONTROL_START" : "REMOTE_VIEW_START", deviceLabel(d), "session " + id);
+                "control", wantControl, "mode", sessionMode, "iceServers", iceServers()));
+        String auditAction = "camera".equals(sessionMode)
+                ? "REMOTE_CAMERA_START"
+                : (wantControl ? "REMOTE_CONTROL_START" : "REMOTE_VIEW_START");
+        audit.log(c.user().username(), auditAction, deviceLabel(d), "session " + id);
         deviceChanged(d);
     }
 

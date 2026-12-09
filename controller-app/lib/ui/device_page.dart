@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
+import '../core/file_save.dart';
 import '../core/live.dart';
 import 'remote_page.dart';
 import 'kit.dart';
@@ -113,27 +115,33 @@ class _DevicePageState extends State<DevicePage> {
                 icon: Icons.mouse,
                 variant: BtnVariant.secondary,
                 onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: true))) : null),
+          if (Api.I.isOperator)
+            AppButton('Camera',
+                icon: Icons.videocam_outlined,
+                variant: BtnVariant.outline,
+                onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false, camera: true))) : null),
           if (Api.I.isOperator) ...[
             if (mobile)
               AppButton('Sync telemetry', icon: Icons.sync_rounded, variant: BtnVariant.outline, onPressed: online ? () => _cmd('sync_telemetry') : null),
             AppButton('Lock', icon: Icons.lock_outline, variant: BtnVariant.outline, onPressed: online ? () => _cmd('lock') : null),
             AppButton('Message', icon: Icons.chat_bubble_outline, variant: BtnVariant.outline, onPressed: online ? _message : null),
           ],
-          if (Api.I.isAdmin && !mobile) ...[
+          if (Api.I.isAdmin && (!mobile || d['managementMode'] == 'DEVICE_OWNER')) ...[
             AppButton('Restart',
                 icon: Icons.restart_alt_rounded,
                 variant: BtnVariant.outline,
-                onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)} in 30 seconds? Unsaved work will be lost.', danger: true) : null),
-            AppButton('Shut down',
-                icon: Icons.power_settings_new_rounded,
-                variant: BtnVariant.destructive,
-                onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
+                onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)}? Unsaved work will be lost.', danger: true) : null),
+            if (!mobile)
+              AppButton('Shut down',
+                  icon: Icons.power_settings_new_rounded,
+                  variant: BtnVariant.destructive,
+                  onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
           ],
           if (Api.I.isOperator && !mobile)
             AppButton('Cancel shutdown', icon: Icons.cancel_schedule_send, variant: BtnVariant.ghost, onPressed: online ? () => _cmd('cancel_shutdown') : null),
         ]);
 
-        final tabs = mobile ? const ['Activity & telemetry', 'Apps', 'Commands'] : const ['Installed apps', 'Processes', 'Commands'];
+        final tabs = mobile ? const ['Activity & telemetry', 'Files', 'Apps', 'Commands'] : const ['Files', 'Installed apps', 'Processes', 'Commands'];
         return DefaultTabController(
           key: ValueKey(tabs.length),
           length: tabs.length,
@@ -167,6 +175,7 @@ class _DevicePageState extends State<DevicePage> {
             ],
             body: TabBarView(children: [
               if (mobile) _ActivityLogsTab(deviceId: id, online: online),
+              _FilesTab(deviceId: id, online: online, mobile: mobile),
               _AppsTab(deviceId: id, online: online, mobile: mobile),
               if (!mobile) _ProcessesTab(deviceId: id, online: online),
               _HistoryTab(deviceId: id),
@@ -480,6 +489,295 @@ class _ActivityLogsTabState extends State<_ActivityLogsTab> with AutomaticKeepAl
   }
 }
 
+// ------------------------------------------------------------------ files
+
+class _FilesTab extends StatefulWidget {
+  final int deviceId;
+  final bool online;
+  final bool mobile;
+  const _FilesTab({required this.deviceId, required this.online, required this.mobile});
+
+  @override
+  State<_FilesTab> createState() => _FilesTabState();
+}
+
+class _FilesTabState extends State<_FilesTab> with AutomaticKeepAliveClientMixin {
+  String _path = '';
+  String? _parent;
+  bool _loading = false;
+  bool _busy = false;
+  bool _storageGranted = true;
+  bool _truncated = false;
+  String? _error;
+  List<Map<String, dynamic>>? _entries;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.online) _load('');
+  }
+
+  Future<void> _load(String path) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'list_files', {'path': path}, 30));
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (r == null) return;
+      if (r['status'] != 'OK') {
+        _error = '${r['output'] ?? 'Failed to list files'}';
+        return;
+      }
+      final data = jsonDecode(r['output'] ?? '{}') as Map<String, dynamic>;
+      _path = (data['path'] ?? '').toString();
+      _parent = data['parent']?.toString();
+      _storageGranted = data['storageAccessGranted'] != false;
+      _truncated = data['truncated'] == true;
+      _entries = (data['entries'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+    });
+  }
+
+  Future<void> _upload() async {
+    if (_path.isEmpty) {
+      toast(context, 'Open a folder first before uploading', error: true);
+      return;
+    }
+    final picked = await FilePicker.pickFile(dialogTitle: 'Select file to upload');
+    if (picked == null || !mounted) return;
+    final len = await picked.length();
+    if (len != null && len > 100 * 1024 * 1024) {
+      if (mounted) toast(context, 'File exceeds 100 MB upload limit', error: true);
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      final bytes = await picked.readAsBytes();
+      if (!mounted) return;
+      if (bytes.length > 100 * 1024 * 1024) {
+        toast(context, 'File exceeds 100 MB upload limit', error: true);
+        return;
+      }
+      toast(context, 'Uploading ${picked.name}...');
+      final r = await guard(
+        context,
+        () => Api.I.upload('/api/devices/${widget.deviceId}/files/upload', picked.name, bytes, {'dir': _path}),
+      );
+      if (r != null && mounted) {
+        final ok = r['status'] == 'OK';
+        toast(context, ok ? 'Uploaded ${picked.name} to $_path' : '${r['output'] ?? 'Upload failed'}', error: !ok);
+        if (ok) _load(_path);
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _mkdir() async {
+    if (_path.isEmpty) {
+      toast(context, 'Open a folder first before creating a subfolder', error: true);
+      return;
+    }
+    final name = await prompt(context, 'Create folder', label: 'Folder name');
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final clean = name.trim();
+    if (clean.contains('/') || clean.contains('\\') || clean == '..' || clean == '.') {
+      toast(context, 'Invalid folder name', error: true);
+      return;
+    }
+    final sep = _path.contains('\\') ? '\\' : '/';
+    final target = _path.endsWith(sep) ? '$_path$clean' : '$_path$sep$clean';
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'mkdir', {'path': target}));
+    if (r != null && mounted) {
+      final ok = r['status'] == 'OK';
+      toast(context, ok ? 'Created folder $clean' : '${r['output'] ?? 'Failed'}', error: !ok);
+      if (ok) _load(_path);
+    }
+  }
+
+  Future<void> _download(Map<String, dynamic> entry) async {
+    final path = entry['path']?.toString() ?? '';
+    final name = entry['name']?.toString() ?? 'download.bin';
+    if (path.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      toast(context, 'Fetching $name from device...');
+      final transfer = await guard(context, () => Api.I.post('/api/devices/${widget.deviceId}/files/download', {'path': path}));
+      if (transfer == null || !mounted) return;
+      final tid = transfer['transferId']?.toString() ?? '';
+      final dlName = transfer['name']?.toString() ?? name;
+      final bytes = await guard(context, () => Api.I.downloadBytes('/api/files/transfers/$tid'));
+      if (bytes == null || !mounted) return;
+      final saved = await saveDownloadedFile(dlName, bytes);
+      if (!mounted) return;
+      if (saved != null) {
+        toast(context, 'Saved $dlName');
+      } else {
+        toast(context, 'Download cancelled');
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _delete(Map<String, dynamic> entry) async {
+    final name = entry['name']?.toString() ?? '';
+    final path = entry['path']?.toString() ?? '';
+    final isDir = entry['isDir'] == true;
+    final ok = await confirm(
+      context,
+      'Delete ${isDir ? 'folder' : 'file'}',
+      'Permanently delete "$name" from this device?${isDir ? ' All files inside will be removed.' : ''}',
+      danger: true,
+      ok: 'Delete',
+    );
+    if (!ok || !mounted) return;
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'delete_file', {'path': path}));
+    if (r != null && mounted) {
+      final success = r['status'] == 'OK';
+      toast(context, success ? 'Deleted $name' : '${r['output'] ?? 'Delete failed'}', error: !success);
+      if (success) _load(_path);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final canOp = Api.I.isOperator;
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          FilledButton.tonalIcon(
+            onPressed: widget.online && !_loading && !_busy ? () => _load('') : null,
+            icon: const Icon(Icons.home_outlined, size: 18),
+            label: const Text('Roots'),
+          ),
+          OutlinedButton.icon(
+            onPressed: widget.online && !_loading && !_busy && _parent != null ? () => _load(_parent!) : null,
+            icon: const Icon(Icons.arrow_upward_rounded, size: 18),
+            label: const Text('Up'),
+          ),
+          OutlinedButton.icon(
+            onPressed: widget.online && !_loading && !_busy ? () => _load(_path) : null,
+            icon: _loading
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh, size: 18),
+            label: const Text('Refresh'),
+          ),
+          if (canOp)
+            FilledButton.icon(
+              onPressed: widget.online && !_busy && _path.isNotEmpty ? _upload : null,
+              icon: _busy
+                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.upload_file_rounded, size: 18),
+              label: const Text('Upload file'),
+            ),
+          if (canOp)
+            OutlinedButton.icon(
+              onPressed: widget.online && !_busy && _path.isNotEmpty ? _mkdir : null,
+              icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+              label: const Text('New folder'),
+            ),
+        ]),
+      ),
+      if (widget.mobile && !_storageGranted)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: context.pal.warning.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(Radii.md),
+              border: Border.all(color: context.pal.warning.withValues(alpha: 0.35)),
+            ),
+            child: const Row(children: [
+              Icon(Icons.info_outline_rounded, size: 18),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'All-files storage access is off on this phone. Open Device mode on the phone and tap Allow on Remote file access to browse shared folders.',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ),
+            ]),
+          ),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+        child: Row(children: [
+          Icon(Icons.folder_open_rounded, size: 16, color: context.cs.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Expanded(
+            child: SelectableText(
+              _path.isEmpty ? 'Roots / Quick folders' : _path,
+              style: context.mono(size: 12),
+            ),
+          ),
+          if (_truncated)
+            Text('Showing first 500', style: TextStyle(fontSize: 11, color: context.cs.onSurfaceVariant)),
+        ]),
+      ),
+      Expanded(
+        child: _error != null
+            ? EmptyState(Icons.error_outline, _error!)
+            : _entries == null
+                ? EmptyState(Icons.folder_outlined, widget.online ? 'Tap Roots or Refresh to browse device files.' : 'Device is offline.')
+                : _entries!.isEmpty
+                    ? const EmptyState(Icons.folder_open_outlined, 'This folder is empty.')
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                        itemCount: _entries!.length,
+                        itemBuilder: (_, i) {
+                          final e = _entries![i];
+                          final isDir = e['isDir'] == true;
+                          final size = (e['size'] as num?)?.toInt() ?? 0;
+                          final mod = (e['modifiedAt'] as num?)?.toInt() ?? 0;
+                          final subtitleParts = <String>[
+                            if (!isDir) fmtBytes(size),
+                            if (mod > 0) fmtTime(DateTime.fromMillisecondsSinceEpoch(mod).toIso8601String()),
+                          ];
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            child: ListTile(
+                              dense: true,
+                              leading: Icon(
+                                isDir ? Icons.folder_rounded : Icons.insert_drive_file_outlined,
+                                color: isDir ? context.pal.warning : context.cs.onSurfaceVariant,
+                              ),
+                              title: Text('${e['name']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                              subtitle: subtitleParts.isEmpty ? null : Text(subtitleParts.join(' · ')),
+                              onTap: isDir && widget.online && !_busy ? () => _load('${e['path']}') : null,
+                              trailing: canOp
+                                  ? Row(mainAxisSize: MainAxisSize.min, children: [
+                                      if (!isDir)
+                                        IconButton(
+                                          tooltip: 'Download',
+                                          icon: const Icon(Icons.download_rounded),
+                                          onPressed: widget.online && !_busy ? () => _download(e) : null,
+                                        ),
+                                      if (_path.isNotEmpty)
+                                        IconButton(
+                                          tooltip: 'Delete',
+                                          icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
+                                          onPressed: widget.online && !_busy ? () => _delete(e) : null,
+                                        ),
+                                    ])
+                                  : null,
+                            ),
+                          );
+                        },
+                      ),
+      ),
+    ]);
+  }
+}
+
 // ------------------------------------------------------------------ apps
 
 class _AppsTab extends StatefulWidget {
@@ -495,6 +793,8 @@ class _AppsTab extends StatefulWidget {
 class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
   List<dynamic>? _apps;
   bool _loading = false;
+  bool _selecting = false;
+  final Set<String> _selected = {};
   String _q = '';
 
   @override
@@ -508,6 +808,7 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
       _loading = false;
       if (r != null && r['status'] == 'OK') {
         _apps = jsonDecode(r['output']) as List;
+        _selected.removeWhere((k) => !_apps!.any((a) => a['appKey'] == k));
       } else if (r != null) {
         toast(context, 'Failed: ${r['output']}', error: true);
       }
@@ -520,35 +821,50 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
   }
 
   Future<void> _install() async {
-    final catalog = await guard(context, () => Api.I.get('/api/catalog'));
-    if (catalog == null || !mounted) return;
+    final raw = await guard(context, () => Api.I.get('/api/catalog'));
+    if (raw == null || !mounted) return;
+    final wantPlat = widget.mobile ? 'android' : 'windows';
+    final catalog = (raw as List).where((i) => (i['platform'] ?? 'windows').toString().toLowerCase() == wantPlat).toList();
+    if (catalog.isEmpty) {
+      toast(context, 'No approved $wantPlat packages in Software Catalog yet.', error: true);
+      return;
+    }
     final item = await showDialog<Map>(
       context: context,
       builder: (c) => SimpleDialog(
-        title: const Text('Install from approved catalog'),
+        title: Text('Install $wantPlat app from catalog'),
         children: [
-          for (final i in catalog as List)
+          for (final i in catalog)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(c, i),
-              child: ListTile(title: Text(i['name']), subtitle: Text('${i['wingetId']} · ${i['category']}')),
+              child: ListTile(
+                title: Text(i['name']),
+                subtitle: Text(widget.mobile
+                    ? '${i['packageName'] ?? ''} · ${i['apkUrl'] != null ? 'Direct APK' : 'Play Store'}'
+                    : '${i['wingetId'] ?? ''} · ${i['category'] ?? ''}'),
+              ),
             ),
         ],
       ),
     );
     if (item == null || !mounted) return;
-    if (!await confirm(context, 'Install ${item['name']}', 'Install ${item['name']} silently via winget on this PC? This can take several minutes.')) return;
+    final how = widget.mobile
+        ? (item['apkUrl'] != null ? 'Install ${item['name']} APK on this device?' : 'Open Play Store for ${item['name']} on this device?')
+        : 'Install ${item['name']} silently via winget on this PC? This can take several minutes.';
+    if (!await confirm(context, 'Install ${item['name']}', how)) return;
     if (!mounted) return;
     toast(context, 'Installing ${item['name']}... (you can leave this page)');
     final r = await guard(context, () => Api.I.command(widget.deviceId, 'install_app', {'catalogId': item['id']}, 120));
     if (r != null && mounted) {
       toast(context, r['status'] == 'SENT' ? 'Still installing — check the Commands tab later.' : '${r['status']}: ${r['output']}',
           error: r['status'] == 'FAILED');
+      if (r['status'] == 'OK') _load();
     }
   }
 
   Future<void> _uninstall(Map app) async {
     final warn = widget.mobile
-        ? '\n\nAndroid shows a confirmation prompt on the device; the user must tap OK.'
+        ? (app['silentUninstall'] == true ? '\n\nDevice Owner will uninstall silently.' : '\n\nAndroid shows a confirmation prompt on the device; the user must tap OK.')
         : (app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.');
     if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this ${widget.mobile ? 'device' : 'PC'}?$warn',
         danger: true, ok: 'Uninstall')) {
@@ -560,6 +876,39 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
     if (r != null && mounted) {
       toast(context, '${r['status']}: ${r['output'] ?? ''}', error: r['status'] == 'FAILED');
       if (r['status'] == 'OK') _load();
+    }
+  }
+
+  Future<void> _batchUninstall() async {
+    if (_selected.isEmpty) return;
+    final count = _selected.length;
+    final note = widget.mobile ? 'Device Owner uninstalls silently; standard mode prompts on the device.' : 'Apps without quiet uninstallers may show prompts.';
+    if (!await confirm(
+      context,
+      'Batch uninstall ($count apps)',
+      'Uninstall $count selected application(s) from this ${widget.mobile ? 'device' : 'PC'}?\n\n$note',
+      danger: true,
+      ok: 'Uninstall $count',
+    )) {
+      return;
+    }
+    if (!mounted) return;
+    toast(context, 'Running batch uninstall for $count app(s)...');
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'batch_uninstall', {'appKeys': _selected.toList()}, 120));
+    if (r != null && mounted) {
+      String msg = '${r['status']}: ${r['output'] ?? ''}';
+      try {
+        final summary = jsonDecode(r['output'] ?? '{}');
+        if (summary is Map && summary.containsKey('succeeded')) {
+          msg = 'Batch uninstall: ${summary['succeeded']} succeeded, ${summary['failed']} failed';
+        }
+      } catch (_) {}
+      toast(context, msg, error: r['status'] == 'FAILED');
+      setState(() {
+        _selecting = false;
+        _selected.clear();
+      });
+      _load();
     }
   }
 
@@ -576,8 +925,27 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
             icon: _loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
             label: Text(_apps == null ? 'Scan installed apps' : 'Rescan'),
           ),
-          if (Api.I.isAdmin && !widget.mobile)
+          if (Api.I.isAdmin)
             FilledButton.icon(onPressed: widget.online ? _install : null, icon: const Icon(Icons.download), label: const Text('Install software')),
+          if (Api.I.isAdmin && _apps != null && _apps!.isNotEmpty)
+            OutlinedButton.icon(
+              onPressed: widget.online ? () => setState(() { _selecting = !_selecting; if (!_selecting) _selected.clear(); }) : null,
+              icon: Icon(_selecting ? Icons.close : Icons.checklist_rounded),
+              label: Text(_selecting ? 'Cancel select' : 'Batch delete'),
+            ),
+          if (_selecting && apps.isNotEmpty) ...[
+            TextButton(
+              onPressed: () => setState(() => _selected.addAll(apps.map((a) => a['appKey'].toString()))),
+              child: const Text('Select all'),
+            ),
+            if (_selected.isNotEmpty)
+              AppButton(
+                'Uninstall (${_selected.length})',
+                icon: Icons.delete_sweep_rounded,
+                variant: BtnVariant.destructive,
+                onPressed: widget.online ? _batchUninstall : null,
+              ),
+          ],
           if (_apps != null)
             SizedBox(
               width: 240,
@@ -596,21 +964,45 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
                 itemCount: apps.length,
                 itemBuilder: (_, i) {
                   final a = apps[i];
+                  final key = a['appKey'].toString();
+                  final checked = _selected.contains(key);
                   return Card(margin: const EdgeInsets.only(bottom: 6), child: ListTile(
                     dense: true,
-                    leading: const Icon(Icons.inventory_2_outlined),
+                    onTap: _selecting
+                        ? () => setState(() {
+                              if (checked) {
+                                _selected.remove(key);
+                              } else {
+                                _selected.add(key);
+                              }
+                            })
+                        : null,
+                    leading: _selecting
+                        ? Checkbox(
+                            value: checked,
+                            onChanged: (v) => setState(() {
+                              if (v == true) {
+                                _selected.add(key);
+                              } else {
+                                _selected.remove(key);
+                              }
+                            }),
+                          )
+                        : const Icon(Icons.inventory_2_outlined),
                     title: Text('${a['name']}'),
                     subtitle: Text([a['version'], a['publisher'], a['scope']].where((e) => e != null).join(' · ')),
-                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                      if (widget.mobile && Api.I.isAdmin)
-                        IconButton(tooltip: 'Open on device', icon: const Icon(Icons.open_in_new_rounded), onPressed: widget.online ? () => _launch(a) : null),
-                      if (Api.I.isAdmin)
-                        IconButton(
-                          tooltip: 'Uninstall',
-                          icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
-                          onPressed: widget.online ? () => _uninstall(a) : null,
-                        ),
-                    ]),
+                    trailing: _selecting
+                        ? null
+                        : Row(mainAxisSize: MainAxisSize.min, children: [
+                            if (widget.mobile && Api.I.isAdmin)
+                              IconButton(tooltip: 'Open on device', icon: const Icon(Icons.open_in_new_rounded), onPressed: widget.online ? () => _launch(a) : null),
+                            if (Api.I.isAdmin)
+                              IconButton(
+                                tooltip: 'Uninstall',
+                                icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
+                                onPressed: widget.online ? () => _uninstall(a) : null,
+                              ),
+                          ]),
                   ));
                 },
               ),

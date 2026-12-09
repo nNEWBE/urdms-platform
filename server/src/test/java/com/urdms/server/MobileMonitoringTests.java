@@ -6,11 +6,13 @@ import com.urdms.server.domain.AuditEntryRepository;
 import com.urdms.server.domain.DeviceActivityLogRepository;
 import com.urdms.server.domain.DeviceRepository;
 import com.urdms.server.domain.MonitoringPolicyRepository;
+import com.urdms.server.service.FileTransferService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -33,6 +35,7 @@ class MobileMonitoringTests {
     @Autowired DeviceActivityLogRepository activityLogs;
     @Autowired MonitoringPolicyRepository policies;
     @Autowired AuditEntryRepository auditRepo;
+    @Autowired FileTransferService fileTransfers;
 
     private String loginAdmin() throws Exception {
         MvcResult r = mvc.perform(post("/api/auth/login")
@@ -185,5 +188,93 @@ class MobileMonitoringTests {
         assertThat(activityLogs.findByDeviceIdOrderByTimestampDesc(deviceId, org.springframework.data.domain.PageRequest.of(0, 10))).isEmpty();
         assertThat(auditRepo.findTop500ByOrderByIdDesc().stream().anyMatch(a -> "MOBILE_POLICY_UPDATED".equals(a.action))).isTrue();
         assertThat(auditRepo.findTop500ByOrderByIdDesc().stream().anyMatch(a -> "MOBILE_LOGS_PURGED".equals(a.action))).isTrue();
+
+        // 8. Android catalog + install_app + launch_app + batch_uninstall validation
+        mvc.perform(post("/api/catalog")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"platform\":\"android\",\"name\":\"Firefox\",\"packageName\":\"bad pkg!\"}"))
+                .andExpect(status().isBadRequest());
+
+        MvcResult catRes = mvc.perform(post("/api/catalog")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"platform\":\"android\",\"name\":\"Firefox\",\"packageName\":\"org.mozilla.firefox\",\"apkUrl\":\"https://example.com/firefox.apk\",\"category\":\"Browser\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.platform").value("android"))
+                .andExpect(jsonPath("$.packageName").value("org.mozilla.firefox"))
+                .andReturn();
+        long androidCatId = json.readTree(catRes.getResponse().getContentAsString()).get("id").asLong();
+
+        mvc.perform(post("/api/devices/" + deviceId + "/commands")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"install_app\",\"args\":{\"catalogId\":" + androidCatId + "}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OFFLINE"));
+
+        mvc.perform(post("/api/devices/" + deviceId + "/commands")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"launch_app\",\"args\":{\"appKey\":\"org.mozilla.firefox\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("OFFLINE"));
+
+        mvc.perform(post("/api/devices/" + deviceId + "/commands")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"batch_uninstall\",\"args\":{\"appKeys\":[]}}"))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/devices/" + deviceId + "/commands")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"batch_uninstall\",\"args\":{\"appKeys\":[\"com.a\",\"com.b\"]}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("batch_uninstall"))
+                .andExpect(jsonPath("$.status").value("OFFLINE"));
+
+        // 9. Remote file access commands + FileTransferController upload/download staging
+        mvc.perform(post("/api/devices/" + deviceId + "/commands")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"list_files\",\"args\":{\"path\":\"\"}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("list_files"))
+                .andExpect(jsonPath("$.status").value("OFFLINE"));
+
+        mvc.perform(post("/api/devices/" + deviceId + "/commands")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"mkdir\",\"args\":{\"path\":\"\"}}"))
+                .andExpect(status().isBadRequest());
+
+        mvc.perform(post("/api/devices/" + deviceId + "/commands")
+                        .header("Authorization", "Bearer " + jwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"action\":\"delete_file\",\"args\":{\"path\":\"\"}}"))
+                .andExpect(status().isBadRequest());
+
+        MockMultipartFile uploadPart = new MockMultipartFile("file", "notes.txt", "text/plain", "hello urdms".getBytes());
+        mvc.perform(multipart("/api/devices/" + deviceId + "/files/upload")
+                        .file(uploadPart)
+                        .param("dir", "/storage/emulated/0/Download")
+                        .header("Authorization", "Bearer " + jwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.action").value("upload_file"))
+                .andExpect(jsonPath("$.status").value("OFFLINE"));
+
+        FileTransferService.Transfer slot = fileTransfers.createDownloadSlot(deviceId);
+        mvc.perform(post("/api/agents/transfers/" + slot.id)
+                        .param("token", deviceToken)
+                        .param("name", "../report.txt")
+                        .content("remote file bytes".getBytes()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("report.txt"));
+
+        mvc.perform(get("/api/files/transfers/" + slot.id)
+                        .header("Authorization", "Bearer " + jwt))
+                .andExpect(status().isOk())
+                .andExpect(content().bytes("remote file bytes".getBytes()));
     }
 }
