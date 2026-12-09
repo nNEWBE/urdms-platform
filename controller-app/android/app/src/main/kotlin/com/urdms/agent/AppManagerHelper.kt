@@ -7,7 +7,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.Uri
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import android.os.Build
 import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
@@ -33,6 +37,29 @@ object AppManagerHelper {
         .followRedirects(true)
         .build()
 
+    /** Android 10+ silently drops activity starts from the background, so also post a tap-to-open notification. */
+    fun startUi(c: Context, intent: Intent, title: String, text: String) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { (ControlService.instance ?: c).startActivity(intent) }
+        runCatching {
+            val id = (System.nanoTime() % 100000).toInt()
+            val pi = PendingIntent.getActivity(c, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val n = android.app.Notification.Builder(c, "session").setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle(title).setContentText(text).setContentIntent(pi).setFullScreenIntent(pi, true).setAutoCancel(true).build()
+            c.getSystemService(android.app.NotificationManager::class.java).notify(id, n)
+        }
+    }
+
+    fun iconB64(pm: android.content.pm.PackageManager, pkg: String): String? = runCatching {
+        val s = 40
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        pm.getApplicationIcon(pkg).also { it.setBounds(0, 0, s, s) }.draw(Canvas(bmp))
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+
     fun installApp(c: Context, args: JSONObject): Pair<Boolean, String> {
         val pkg = args.optString("packageName").trim()
         val name = args.optString("name", pkg).ifBlank { pkg }
@@ -44,7 +71,7 @@ object AppManagerHelper {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$pkg"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { c.startActivity(market) }.onFailure { c.startActivity(web) }
+            startUi(c, market, "Install $name", "Tap to open the Play Store listing")
             return true to "Opened Play Store listing for $name ($pkg) on device"
         }
 
@@ -69,8 +96,8 @@ object AppManagerHelper {
             val uri = FileProvider.getUriForFile(c, "${c.packageName}.fileprovider", apkFile)
             val intent = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            c.startActivity(intent)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startUi(c, intent, "Install $name", "Tap to install the app")
             true to "Install prompt shown on device for $name"
         }
     }
@@ -124,7 +151,7 @@ object AppManagerHelper {
 
         val dpm = EnterpriseAdminReceiver.dpm(c)
         if (!dpm.isDeviceOwnerApp(c.packageName)) {
-            c.startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            startUi(c, Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")), "Uninstall $pkg", "An administrator asked to remove this app - tap to continue")
             return true to "Uninstall prompt shown to user for $pkg"
         }
 

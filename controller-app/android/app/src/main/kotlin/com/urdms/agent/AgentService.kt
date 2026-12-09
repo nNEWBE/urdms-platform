@@ -380,7 +380,16 @@ class AgentService : Service() {
             val admin = EnterpriseAdminReceiver.componentName(this)
             val (ok, out) = try {
                 when (action) {
-                    "message" -> { notify("Message from ${args.optString("from", "admin")}: ${args.optString("text")}"); true to "Notification shown" }
+                    "message" -> {
+                        val text = "Message from ${args.optString("from", "admin")}: ${args.optString("text")}"
+                        main.post { android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show() }
+                        if (!getSystemService(NotificationManager::class.java).areNotificationsEnabled()) {
+                            false to "Notifications are turned off for the URDMS app on this device - enable them in Android settings"
+                        } else {
+                            notify(text)
+                            true to "Notification shown"
+                        }
+                    }
                     "list_apps" -> {
                         val arr = JSONArray()
                         val isOwner = dpm.isDeviceOwnerApp(packageName)
@@ -390,7 +399,8 @@ class AgentService : Service() {
                             .forEach {
                                 val v = runCatching { packageManager.getPackageInfo(it.packageName, 0).versionName }.getOrNull()
                                 arr.put(JSONObject().put("appKey", it.packageName).put("name", packageManager.getApplicationLabel(it).toString())
-                                    .put("version", v).put("publisher", it.packageName).put("scope", "user").put("silentUninstall", isOwner))
+                                    .put("version", v).put("publisher", it.packageName).put("scope", "user").put("silentUninstall", isOwner)
+                                    .put("icon", AppManagerHelper.iconB64(packageManager, it.packageName)))
                             }
                         true to arr.toString()
                     }
@@ -430,7 +440,7 @@ class AgentService : Service() {
                         val pkg = args.optString("packageName").ifBlank { args.optString("appKey").ifBlank { args.optString("package") } }
                         val intent = packageManager.getLaunchIntentForPackage(pkg)
                         if (intent == null) false to "No launchable app '$pkg'"
-                        else { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true to "Launch requested for $pkg" }
+                        else { AppManagerHelper.startUi(this, intent, "Open $pkg", "An administrator asked to open this app - tap to continue"); true to "Launch requested for $pkg" }
                     }
                     "install_app" -> AppManagerHelper.installApp(this, args)
                     "uninstall_app" -> AppManagerHelper.uninstallApp(this, args.optString("appKey"))
@@ -1004,6 +1014,11 @@ class AgentService : Service() {
 
         /** Maps normalized 0..1 coordinates to screen pixels; taps and swipes via the Accessibility service. */
         private fun input(m: JSONObject) {
+            if (m.optString("t") == "clip") {
+                val s = m.optString("s")
+                main.post { runCatching { getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("URDMS", s)) } }
+                return
+            }
             val ctl = ControlService.instance ?: return
             val (sw, sh) = screenPx()
             val x = (m.optDouble("x", -1.0) * sw).toFloat()

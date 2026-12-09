@@ -800,6 +800,17 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
   @override
   bool get wantKeepAlive => true;
 
+  final Map<String, Uint8List> _icons = {};
+
+  Widget _appIcon(Map a) {
+    final b64 = a['icon'];
+    if (b64 is String && b64.isNotEmpty) {
+      final bytes = _icons.putIfAbsent('${a['appKey']}', () => base64Decode(b64));
+      return ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(bytes, width: 36, height: 36, gaplessPlayback: true));
+    }
+    return const Icon(Icons.inventory_2_outlined);
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     final r = await guard(context, () => Api.I.command(widget.deviceId, 'list_apps', {}, 60));
@@ -988,7 +999,7 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
                               }
                             }),
                           )
-                        : const Icon(Icons.inventory_2_outlined),
+                        : _appIcon(a),
                     title: Text('${a['name']}'),
                     subtitle: Text([a['version'], a['publisher'], a['scope']].where((e) => e != null).join(' · ')),
                     trailing: _selecting
