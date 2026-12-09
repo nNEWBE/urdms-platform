@@ -1,12 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'core/agent_bridge.dart';
 import 'core/api.dart';
 import 'core/live.dart';
+import 'ui/device_mode_page.dart';
 import 'ui/login_page.dart';
 import 'ui/shell.dart';
+import 'ui/splash.dart';
+import 'ui/theme.dart';
 
 final themeMode = ValueNotifier<ThemeMode>(ThemeMode.dark);
+final navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -14,6 +19,11 @@ Future<void> main() async {
   themeMode.value = (p.getString('theme') ?? 'dark') == 'light' ? ThemeMode.light : ThemeMode.dark;
   await Api.I.load();
   runApp(const UrdmsApp());
+  // urdms://pair links (console QR code) open Device mode with the server and code filled in.
+  WidgetsBinding.instance.addPostFrameCallback((_) => AgentBridge.listenForLinks((link) {
+        final nav = navigatorKey.currentState;
+        if (nav != null) openDeviceMode(nav, link: link);
+      }));
 }
 
 Future<void> setTheme(ThemeMode m) async {
@@ -25,35 +35,22 @@ Future<void> setTheme(ThemeMode m) async {
 class UrdmsApp extends StatelessWidget {
   const UrdmsApp({super.key});
 
-  ThemeData _theme(Brightness b) {
-    final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF2F6FED), brightness: b);
-    return ThemeData(
-      colorScheme: scheme,
-      useMaterial3: true,
-      cardTheme: CardThemeData(
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-        ),
-      ),
-      inputDecorationTheme: const InputDecorationTheme(border: OutlineInputBorder(), isDense: true),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: themeMode,
-      builder: (_, mode, __) => MaterialApp(
+      builder: (_, mode, _) => MaterialApp(
         title: 'URDMS Console',
+        navigatorKey: navigatorKey,
         debugShowCheckedModeBanner: false,
         themeMode: mode,
-        theme: _theme(Brightness.light),
-        darkTheme: _theme(Brightness.dark),
-        home: ListenableBuilder(
+        theme: buildTheme(Brightness.light),
+        darkTheme: buildTheme(Brightness.dark),
+        themeAnimationDuration: kMed,
+        themeAnimationCurve: kEase,
+        home: SplashGate(child: ListenableBuilder(
           listenable: Api.I,
-          builder: (_, __) {
+          builder: (_, _) {
             if (Api.I.loggedIn) {
               Live.I.connect();
               return const Shell();
@@ -61,7 +58,7 @@ class UrdmsApp extends StatelessWidget {
             Live.I.disconnect();
             return const LoginPage();
           },
-        ),
+        )),
       ),
     );
   }

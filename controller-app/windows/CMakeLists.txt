@@ -106,3 +106,12 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# Device mode: ship the Windows agent (jar + its own JRE) inside the app folder, so one download is
+# both the console and a managed device. Build it with agent-windows\build-dist.cmd; without that
+# directory the app still builds and Device mode explains that the agent is missing.
+set(URDMS_AGENT_DIST "${CMAKE_CURRENT_SOURCE_DIR}/../../agent-windows/dist")
+if(EXISTS "${URDMS_AGENT_DIST}")
+  install(DIRECTORY "${URDMS_AGENT_DIST}/"
+    DESTINATION "${CMAKE_INSTALL_PREFIX}/agent" COMPONENT Runtime)
+endif()

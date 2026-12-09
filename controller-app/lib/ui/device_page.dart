@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/live.dart';
 import 'remote_page.dart';
+import 'kit.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 /// Device details: live stats, remote actions, installed apps (install/uninstall),
@@ -19,16 +21,9 @@ class DevicePage extends StatefulWidget {
   State<DevicePage> createState() => _DevicePageState();
 }
 
-class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 4, vsync: this);
+class _DevicePageState extends State<DevicePage> {
 
   int get id => widget.deviceId;
-
-  @override
-  void dispose() {
-    _tabs.dispose();
-    super.dispose();
-  }
 
   Future<void> _cmd(String action, {Map<String, dynamic>? args, String? confirmText, bool danger = false}) async {
     if (confirmText != null && !await confirm(context, 'Confirm', confirmText, danger: danger)) return;
@@ -42,7 +37,8 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
   }
 
   Future<void> _message() async {
-    final t = await prompt(context, 'Send message to PC', label: 'Message', maxLines: 3);
+    final mobile = isMobileDevice(Live.I.devices[id] ?? {});
+    final t = await prompt(context, mobile ? 'Send message to device' : 'Send message to PC', label: 'Message', maxLines: 3);
     if (t != null && t.trim().isNotEmpty) _cmd('message', args: {'text': t.trim(), 'from': Api.I.username});
   }
 
@@ -105,78 +101,77 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
           return Scaffold(appBar: AppBar(), body: const EmptyState(Icons.device_unknown, 'Device not found (it may have been revoked).'));
         }
         final online = d['online'] == true;
-        final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
         final wide = MediaQuery.sizeOf(context).width >= 900;
+        final mobile = isMobileDevice(d);
         final info = _InfoPanel(d: d);
         final actions = Wrap(spacing: 8, runSpacing: 8, children: [
-          FilledButton.icon(
-            onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false))) : null,
-            icon: const Icon(Icons.visibility),
-            label: const Text('View screen'),
-          ),
+          AppButton('View screen',
+              icon: Icons.visibility_rounded,
+              onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false))) : null),
           if (Api.I.isOperator)
-            FilledButton.icon(
-              onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: true))) : null,
-              icon: const Icon(Icons.mouse),
-              label: const Text('Remote control'),
-            ),
+            AppButton('Remote control',
+                icon: Icons.mouse,
+                variant: BtnVariant.secondary,
+                onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: true))) : null),
           if (Api.I.isOperator) ...[
-            if (isAndroid)
-              OutlinedButton.icon(onPressed: online ? () => _cmd('sync_telemetry') : null, icon: const Icon(Icons.sync), label: const Text('Sync telemetry')),
-            OutlinedButton.icon(onPressed: online ? () => _cmd('lock') : null, icon: const Icon(Icons.lock), label: const Text('Lock')),
-            OutlinedButton.icon(onPressed: online ? _message : null, icon: const Icon(Icons.message), label: const Text('Message')),
+            if (mobile)
+              AppButton('Sync telemetry', icon: Icons.sync_rounded, variant: BtnVariant.outline, onPressed: online ? () => _cmd('sync_telemetry') : null),
+            AppButton('Lock', icon: Icons.lock_outline, variant: BtnVariant.outline, onPressed: online ? () => _cmd('lock') : null),
+            AppButton('Message', icon: Icons.chat_bubble_outline, variant: BtnVariant.outline, onPressed: online ? _message : null),
           ],
-          if (Api.I.isAdmin) ...[
-            OutlinedButton.icon(
-              onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)} in 30 seconds? Unsaved work will be lost.', danger: true) : null,
-              icon: const Icon(Icons.restart_alt), label: const Text('Restart')),
-            OutlinedButton.icon(
-              onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null,
-              icon: const Icon(Icons.power_settings_new), label: const Text('Shut down')),
+          if (Api.I.isAdmin && !mobile) ...[
+            AppButton('Restart',
+                icon: Icons.restart_alt_rounded,
+                variant: BtnVariant.outline,
+                onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)} in 30 seconds? Unsaved work will be lost.', danger: true) : null),
+            AppButton('Shut down',
+                icon: Icons.power_settings_new_rounded,
+                variant: BtnVariant.destructive,
+                onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
           ],
-          if (Api.I.isOperator)
-            OutlinedButton.icon(onPressed: online ? () => _cmd('cancel_shutdown') : null, icon: const Icon(Icons.cancel_schedule_send), label: const Text('Cancel shutdown')),
+          if (Api.I.isOperator && !mobile)
+            AppButton('Cancel shutdown', icon: Icons.cancel_schedule_send, variant: BtnVariant.ghost, onPressed: online ? () => _cmd('cancel_shutdown') : null),
         ]);
 
-        return Scaffold(
+        final tabs = mobile ? const ['Activity & telemetry', 'Apps', 'Commands'] : const ['Installed apps', 'Processes', 'Commands'];
+        return DefaultTabController(
+          key: ValueKey(tabs.length),
+          length: tabs.length,
+          child: Scaffold(
           appBar: AppBar(
-            title: Row(children: [StatusDot(online), const SizedBox(width: 8), Flexible(child: Text(deviceLabel(d)))]),
+            title: Row(children: [Flexible(child: Text(deviceLabel(d), overflow: TextOverflow.ellipsis)), const SizedBox(width: 6), StatusDot(online)]),
             actions: [
               if (Api.I.isAdmin) IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit), onPressed: () => _edit(d)),
               if (Api.I.isAdmin) IconButton(tooltip: 'Revoke', icon: const Icon(Icons.delete_outline), onPressed: () => _revoke(d)),
             ],
           ),
           body: NestedScrollView(
-            headerSliverBuilder: (_, __) => [
+            headerSliverBuilder: (_, _) => [
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: wide
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: FadeSlideIn(child: wide
                       ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          SizedBox(width: 420, child: _Thumb(id: id, online: online, d: d)),
+                          SizedBox(width: 420, child: _Thumb(id: id, online: online, mobile: mobile, managementMode: d['managementMode']?.toString())),
                           const SizedBox(width: 16),
                           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [info, const SizedBox(height: 12), actions])),
                         ])
                       : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          _Thumb(id: id, online: online, d: d), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
-                        ]),
+                          _Thumb(id: id, online: online, mobile: mobile, managementMode: d['managementMode']?.toString()), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
+                        ])),
                 ),
               ),
               SliverToBoxAdapter(
-                child: TabBar(controller: _tabs, isScrollable: true, tabs: const [
-                  Tab(icon: Icon(Icons.timeline), text: 'Activity & telemetry'),
-                  Tab(icon: Icon(Icons.apps), text: 'Installed apps'),
-                  Tab(icon: Icon(Icons.memory), text: 'Processes'),
-                  Tab(icon: Icon(Icons.history), text: 'Commands'),
-                ]),
+                child: TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [for (final t in tabs) Tab(text: t)]),
               ),
             ],
-            body: TabBarView(controller: _tabs, children: [
-              _ActivityLogsTab(deviceId: id, online: online, isAndroid: isAndroid),
-              _AppsTab(deviceId: id, online: online),
-              _ProcessesTab(deviceId: id, online: online),
+            body: TabBarView(children: [
+              if (mobile) _ActivityLogsTab(deviceId: id, online: online),
+              _AppsTab(deviceId: id, online: online, mobile: mobile),
+              if (!mobile) _ProcessesTab(deviceId: id, online: online),
               _HistoryTab(deviceId: id),
             ]),
+          ),
           ),
         );
       },
@@ -187,46 +182,56 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
 class _Thumb extends StatelessWidget {
   final int id;
   final bool online;
-  final Map<String, dynamic> d;
-  const _Thumb({required this.id, required this.online, required this.d});
+  final bool mobile;
+  final String? managementMode;
+  const _Thumb({required this.id, required this.online, this.mobile = false, this.managementMode});
 
   @override
-  Widget build(BuildContext context) {
-    final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
-    final cs = Theme.of(context).colorScheme;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: AspectRatio(
-        aspectRatio: 16 / 9,
-        child: Container(
-          color: isAndroid ? cs.surfaceContainerHighest : Colors.black,
-          child: online
-              ? ValueListenableBuilder<Uint8List?>(
-                  valueListenable: Live.I.thumb(id),
-                  builder: (_, img, __) {
-                    if (img != null) return Image.memory(img, fit: BoxFit.contain, gaplessPlayback: true);
-                    if (isAndroid) {
-                      return Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                          Icon(Icons.verified_user_outlined, size: 42, color: cs.primary),
-                          const SizedBox(height: 10),
-                          Text('Background Monitoring Active (${d['managementMode'] ?? 'STANDARD'})',
-                              style: const TextStyle(fontWeight: FontWeight.w600), textAlign: TextAlign.center),
-                          const SizedBox(height: 4),
-                          Text('Collecting telemetry & activity logs via official admin APIs.\nNo screen-sharing notification initialized.',
-                              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant), textAlign: TextAlign.center),
-                        ]),
-                      );
-                    }
-                    return const Center(child: CircularProgressIndicator());
-                  },
-                )
-              : Center(child: Text('Offline', style: TextStyle(color: isAndroid ? cs.outline : Colors.white54))),
+  Widget build(BuildContext context) => Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(Radii.lg),
+          border: Border.all(color: context.cs.outlineVariant),
         ),
-      ),
-    );
-  }
+        clipBehavior: Clip.antiAlias,
+        child: AspectRatio(
+          aspectRatio: 16 / 9,
+          child: Container(
+            color: const Color(0xFF05070C),
+            child: online
+                ? ValueListenableBuilder<Uint8List?>(
+                    valueListenable: Live.I.thumb(id),
+                    builder: (_, img, _) => AnimatedSwitcher(
+                      duration: kMed,
+                      child: img == null
+                          ? (mobile
+                              ? Center(
+                                  key: const ValueKey('phone'),
+                                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                                    Icon(Icons.smartphone_rounded, color: Colors.white.withValues(alpha: 0.5), size: 36),
+                                    const SizedBox(height: 6),
+                                    if (managementMode != null) ...[
+                                      Text('Managed device · $managementMode', style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12.5, fontWeight: FontWeight.w600)),
+                                      const SizedBox(height: 2),
+                                      Text('Telemetry and activity logs via official admin APIs, no screen capture', textAlign: TextAlign.center, style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 11.5)),
+                                      const SizedBox(height: 4),
+                                    ],
+                                    Text('Tap "View screen" for a live view', style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 12.5)),
+                                  ]),
+                                )
+                              : const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true))
+                          : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
+                    ),
+                  )
+                : Center(
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.power_settings_new_rounded, color: Colors.white.withValues(alpha: 0.3), size: 34),
+                      const SizedBox(height: 6),
+                      Text('Offline', style: TextStyle(color: Colors.white.withValues(alpha: 0.4))),
+                    ]),
+                  ),
+          ),
+        ),
+      );
 }
 
 class _InfoPanel extends StatelessWidget {
@@ -235,87 +240,105 @@ class _InfoPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
     final ramPct = (d['ramUsed'] != null && (d['ramTotal'] ?? 0) > 0) ? d['ramUsed'] / d['ramTotal'] : 0.0;
+    final mobile = isMobileDevice(d);
     final storagePct = (d['storageUsed'] != null && (d['storageTotal'] ?? 0) > 0) ? d['storageUsed'] / d['storageTotal'] : 0.0;
-    final bat = d['batteryLevel'];
     final rows = <List<String>>[
-      ['Hostname', '${d['hostname'] ?? '-'}'],
+      if (mobile) ...[
+        ['Type', mobileKind(d)],
+        ['Model', '${d['hostname'] ?? '-'}'],
+        ['Network', '${networkOf(d) ?? '-'}${d['vpnActive'] == true ? ' (VPN)' : ''}${d['networkMetered'] == true ? ' · metered' : ''}'],
+        if (d['managementMode'] != null) ['Management mode', '${d['managementMode']} · ${d['telemetryMode'] ?? 'OFFICIAL_ADMIN_NO_CAPTURE'}'],
+        if (d['securityPatch'] != null) ['Security patch', '${d['securityPatch']}'],
+        if (d['thermalStatus'] != null) ['Thermal', '${d['thermalStatus']}'],
+        ['Touch control', d['controlEnabled'] == null ? '-' : (d['controlEnabled'] == true ? 'Enabled' : 'Off (Accessibility service not enabled)')],
+      ] else
+        ['Hostname', '${d['hostname'] ?? '-'}'],
       ['IP address', '${d['ip'] ?? '-'}'],
       ['Operating system', '${d['os'] ?? '-'}'],
       ['Platform / agent', '${d['platform'] ?? '-'} / ${d['agentVersion'] ?? '-'}'],
-      if (isAndroid) ['Management mode', '${d['managementMode'] ?? 'STANDARD'} · ${d['telemetryMode'] ?? 'OFFICIAL_ADMIN_NO_CAPTURE'}'],
-      if (isAndroid && d['securityPatch'] != null) ['Security patch', '${d['securityPatch']}'],
-      if (isAndroid) ['Network / thermal', '${d['networkType'] ?? '-'}${d['vpnActive'] == true ? ' (VPN)' : ''}${d['networkMetered'] == true ? ' · Metered' : ''} · Thermal ${d['thermalStatus'] ?? '-'}'],
-      ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
-      ['Foreground app', '${d['foregroundApp'] ?? '-'}'],
-      ['Window title', '${d['foregroundTitle'] ?? '-'}'],
+      if (mobile)
+        ['Group', '${d['lab'] ?? '-'}']
+      else
+        ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
+      ['Foreground app', '${(mobile ? (d['foregroundTitle'] ?? d['foregroundApp']) : d['foregroundApp']) ?? '-'}'],
+      if (!mobile) ['Window title', '${d['foregroundTitle'] ?? '-'}'],
       ['Uptime', fmtUptime(d['uptime'])],
       ['Last seen', fmtTime(d['lastSeen'])],
       ['Device ID', '${d['id']}'],
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (d['alert'] != null)
-        Card(
-          color: Colors.red.withValues(alpha: 0.12),
-          child: ListTile(leading: const Icon(Icons.warning, color: Colors.red), title: Text(d['alert'])),
+        Container(
+          margin: const EdgeInsets.only(bottom: 12),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: context.pal.danger.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(Radii.md),
+            border: Border.all(color: context.pal.danger.withValues(alpha: 0.4)),
+          ),
+          child: Row(children: [
+            Icon(Icons.warning_amber_rounded, color: context.pal.danger),
+            const SizedBox(width: 10),
+            Expanded(child: Text('${d['alert']}', style: const TextStyle(fontWeight: FontWeight.w600))),
+          ]),
         ),
-      if (d['online'] == true) ...[
-        if (!isAndroid)
-          _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%')
-        else if (bat != null)
-          _bar(context, 'Bat', (bat as num).toDouble() / 100, '$bat%${d['charging'] == true ? ' (${d['chargeSource'] ?? 'Charging'})' : ''}${d['batteryTempC'] != null ? ' · ${d['batteryTempC']}°C' : ''}'),
-        _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
-        if (isAndroid && (d['storageTotal'] ?? 0) > 0)
-          _bar(context, 'Disk', (storagePct as num).toDouble(), '${fmtBytes(d['storageUsed'])} / ${fmtBytes(d['storageTotal'])}'),
-        const SizedBox(height: 8),
-      ],
-      if (isAndroid) ...[
-        Wrap(spacing: 6, runSpacing: 6, children: [
-          _postureChip('Encrypted', d['deviceEncrypted'] == true),
-          _postureChip('Screen Lock', d['screenLockEnforced'] == true),
-          _postureChip('UsageStats', d['usageAccessGranted'] == true),
-          _postureChip('Security Logs', d['securityLoggingActive'] == true),
-          _postureChip('Network Logs', d['networkLoggingActive'] == true),
-        ]),
-        const SizedBox(height: 8),
-      ],
-      Table(
-        columnWidths: const {0: IntrinsicColumnWidth()},
-        children: [
-          for (final r in rows)
-            TableRow(children: [
-              Padding(padding: const EdgeInsets.fromLTRB(0, 3, 16, 3), child: Text(r[0], style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))),
-              Padding(padding: const EdgeInsets.symmetric(vertical: 3), child: SelectableText(r[1])),
-            ]),
-        ],
+      Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (d['online'] == true) ...[
+              if (mobile && batteryOf(d) != null)
+                _bar(context, 'Battery', batteryOf(d)! / 100, '${batteryOf(d)}%${d['charging'] == true ? ' · ${d['chargeSource'] ?? 'charging'}' : ''}${d['batteryTempC'] != null ? ' · ${d['batteryTempC']}°C' : ''}')
+              else if (!mobile)
+                _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
+              _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
+              if (mobile && (d['storageTotal'] ?? 0) > 0)
+                _bar(context, 'Disk', (storagePct as num).toDouble(), '${fmtBytes(d['storageUsed'])} / ${fmtBytes(d['storageTotal'])}'),
+              if (mobile && d['managementMode'] != null) ...[
+                const SizedBox(height: 6),
+                Wrap(spacing: 6, runSpacing: 6, children: [
+                  _postureChip('Encrypted', d['deviceEncrypted'] == true),
+                  _postureChip('Screen lock', d['screenLockEnforced'] == true),
+                  _postureChip('Usage access', d['usageAccessGranted'] == true),
+                  _postureChip('Security logs', d['securityLoggingActive'] == true),
+                  _postureChip('Network logs', d['networkLoggingActive'] == true),
+                ]),
+              ],
+              const SizedBox(height: 10),
+              const Divider(),
+              const SizedBox(height: 8),
+            ],
+            Table(
+              columnWidths: const {0: IntrinsicColumnWidth()},
+              children: [
+                for (final r in rows)
+                  TableRow(children: [
+                    Padding(padding: const EdgeInsets.fromLTRB(0, 4, 20, 4), child: Text(r[0], style: TextStyle(color: context.cs.onSurfaceVariant))),
+                    Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: SelectableText(r[1], style: const TextStyle(fontWeight: FontWeight.w500))),
+                  ]),
+              ],
+            ),
+          ]),
+        ),
       ),
     ]);
   }
 
   Widget _postureChip(String label, bool active) => Chip(
         visualDensity: VisualDensity.compact,
-        avatar: Icon(active ? Icons.check_circle : Icons.remove_circle_outline,
-            size: 16, color: active ? Colors.green : Colors.grey),
+        avatar: Icon(active ? Icons.check_circle : Icons.remove_circle_outline, size: 16, color: active ? Colors.green : Colors.grey),
         label: Text(label, style: const TextStyle(fontSize: 11)),
       );
 
   Widget _bar(BuildContext context, String label, double v, String text) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.symmetric(vertical: 5),
         child: Row(children: [
-          SizedBox(width: 40, child: Text(label)),
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: LinearProgressIndicator(
-                value: v.clamp(0, 1),
-                minHeight: 10,
-                color: v > 0.9 ? Colors.red : (v > 0.7 ? Colors.orange : Colors.green),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          SizedBox(width: 140, child: Text(text, style: const TextStyle(fontSize: 12))),
+          SizedBox(width: 56, child: Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: context.cs.onSurfaceVariant))),
+          Expanded(child: MiniBar(v, height: 9)),
+          const SizedBox(width: 12),
+          SizedBox(width: 128, child: Text(text, textAlign: TextAlign.end, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
         ]),
       );
 }
@@ -325,8 +348,7 @@ class _InfoPanel extends StatelessWidget {
 class _ActivityLogsTab extends StatefulWidget {
   final int deviceId;
   final bool online;
-  final bool isAndroid;
-  const _ActivityLogsTab({required this.deviceId, required this.online, required this.isAndroid});
+  const _ActivityLogsTab({required this.deviceId, required this.online});
 
   @override
   State<_ActivityLogsTab> createState() => _ActivityLogsTabState();
@@ -407,42 +429,27 @@ class _ActivityLogsTabState extends State<_ActivityLogsTab> with AutomaticKeepAl
             value: _category,
             hint: const Text('All categories'),
             items: [
-              for (final c in categories)
-                DropdownMenuItem(value: c, child: Text(c ?? 'All categories')),
+              for (final c in categories) DropdownMenuItem(value: c, child: Text(c ?? 'All categories')),
             ],
             onChanged: (v) {
               setState(() => _category = v);
               _load();
             },
           ),
-          FilledButton.tonalIcon(
-            onPressed: !_loading ? _load : null,
-            icon: _loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
-            label: const Text('Refresh'),
-          ),
-          if (widget.isAndroid && Api.I.isOperator)
-            FilledButton.icon(
-              onPressed: widget.online ? _syncNow : null,
-              icon: const Icon(Icons.sync),
-              label: const Text('Sync telemetry'),
-            ),
+          AppButton('Refresh', icon: Icons.refresh_rounded, variant: BtnVariant.outline, onPressed: !_loading ? _load : null),
+          if (Api.I.isOperator)
+            AppButton('Sync telemetry', icon: Icons.sync_rounded, onPressed: widget.online ? _syncNow : null),
           if (Api.I.isAdmin)
-            OutlinedButton.icon(
-              onPressed: _purge,
-              icon: const Icon(Icons.delete_sweep_outlined),
-              label: const Text('Purge'),
-            ),
+            AppButton('Purge', icon: Icons.delete_sweep_outlined, variant: BtnVariant.outline, onPressed: _purge),
         ]),
       ),
       Expanded(
         child: _logs == null
             ? const Center(child: CircularProgressIndicator())
             : _logs!.isEmpty
-                ? EmptyState(
+                ? const EmptyState(
                     Icons.timeline,
-                    widget.isAndroid
-                        ? 'No activity logs yet.\nEvents from UsageStatsManager & DevicePolicyManager appear here automatically without screen capture.'
-                        : 'No mobile activity logs recorded for this device.',
+                    'No activity logs yet.\nEvents from UsageStatsManager & DevicePolicyManager appear here automatically without screen capture.',
                   )
                 : ListView.separated(
                     itemCount: _logs!.length,
@@ -478,7 +485,8 @@ class _ActivityLogsTabState extends State<_ActivityLogsTab> with AutomaticKeepAl
 class _AppsTab extends StatefulWidget {
   final int deviceId;
   final bool online;
-  const _AppsTab({required this.deviceId, required this.online});
+  final bool mobile;
+  const _AppsTab({required this.deviceId, required this.online, this.mobile = false});
 
   @override
   State<_AppsTab> createState() => _AppsTabState();
@@ -504,6 +512,11 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
         toast(context, 'Failed: ${r['output']}', error: true);
       }
     });
+  }
+
+  Future<void> _launch(Map app) async {
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'launch_app', {'appKey': app['appKey']}));
+    if (r != null && mounted) toast(context, '${r['status']}: ${r['output'] ?? ''}', error: r['status'] == 'FAILED');
   }
 
   Future<void> _install() async {
@@ -534,8 +547,10 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
   }
 
   Future<void> _uninstall(Map app) async {
-    final warn = app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.';
-    if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this PC?$warn',
+    final warn = widget.mobile
+        ? '\n\nAndroid shows a confirmation prompt on the device; the user must tap OK.'
+        : (app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.');
+    if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this ${widget.mobile ? 'device' : 'PC'}?$warn',
         danger: true, ok: 'Uninstall')) {
       return;
     }
@@ -561,7 +576,7 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
             icon: _loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
             label: Text(_apps == null ? 'Scan installed apps' : 'Rescan'),
           ),
-          if (Api.I.isAdmin)
+          if (Api.I.isAdmin && !widget.mobile)
             FilledButton.icon(onPressed: widget.online ? _install : null, icon: const Icon(Icons.download), label: const Text('Install software')),
           if (_apps != null)
             SizedBox(
@@ -575,24 +590,28 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
       ),
       Expanded(
         child: _apps == null
-            ? const EmptyState(Icons.apps, 'Scan the PC to list installed applications\n(from the Windows registry).')
+            ? EmptyState(Icons.apps, widget.mobile ? 'Scan the device to list the apps you can open or remove.\nSystem apps are not listed.' : 'Scan the PC to list installed applications\n(from the Windows registry).')
             : ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 itemCount: apps.length,
                 itemBuilder: (_, i) {
                   final a = apps[i];
-                  return ListTile(
+                  return Card(margin: const EdgeInsets.only(bottom: 6), child: ListTile(
                     dense: true,
                     leading: const Icon(Icons.inventory_2_outlined),
                     title: Text('${a['name']}'),
                     subtitle: Text([a['version'], a['publisher'], a['scope']].where((e) => e != null).join(' · ')),
-                    trailing: Api.I.isAdmin
-                        ? IconButton(
-                            tooltip: 'Uninstall',
-                            icon: const Icon(Icons.delete_forever, color: Colors.red),
-                            onPressed: widget.online ? () => _uninstall(a) : null,
-                          )
-                        : null,
-                  );
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      if (widget.mobile && Api.I.isAdmin)
+                        IconButton(tooltip: 'Open on device', icon: const Icon(Icons.open_in_new_rounded), onPressed: widget.online ? () => _launch(a) : null),
+                      if (Api.I.isAdmin)
+                        IconButton(
+                          tooltip: 'Uninstall',
+                          icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
+                          onPressed: widget.online ? () => _uninstall(a) : null,
+                        ),
+                    ]),
+                  ));
                 },
               ),
       ),
@@ -659,17 +678,18 @@ class _ProcessesTabState extends State<_ProcessesTab> with AutomaticKeepAliveCli
         child: _procs == null
             ? const EmptyState(Icons.memory, 'Load the running processes (top 100 by memory).')
             : ListView.builder(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 itemCount: _procs!.length,
                 itemBuilder: (_, i) {
                   final p = _procs![i];
-                  return ListTile(
+                  return Card(margin: const EdgeInsets.only(bottom: 6), child: ListTile(
                     dense: true,
                     title: Text('${p['name']}'),
                     subtitle: Text('PID ${p['pid']} · ${p['memoryMb']} MB · ${p['user'] ?? ''}'),
                     trailing: Api.I.isOperator
-                        ? IconButton(icon: const Icon(Icons.close, color: Colors.red), tooltip: 'End process', onPressed: () => _kill(p))
+                        ? IconButton(icon: Icon(Icons.close_rounded, color: context.pal.danger), tooltip: 'End process', onPressed: () => _kill(p))
                         : null,
-                  );
+                  ));
                 },
               ),
       ),
@@ -705,11 +725,14 @@ class _HistoryTabState extends State<_HistoryTab> {
           final l = s.data as List;
           if (l.isEmpty) return ListView(children: const [EmptyState(Icons.history, 'No commands yet.')]);
           return ListView.builder(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
             itemCount: l.length,
             itemBuilder: (_, i) {
               final c = l[i];
               final out = (c['output'] ?? '').toString();
-              return ExpansionTile(
+              return Card(clipBehavior: Clip.antiAlias, margin: const EdgeInsets.only(bottom: 6), child: ExpansionTile(
+                shape: const Border(),
+                collapsedShape: const Border(),
                 leading: StatusChip(c['status']),
                 title: Text('${c['action']}  ${c['argsJson'] == '{}' ? '' : c['argsJson']}'),
                 subtitle: Text('${c['requestedBy']} · ${fmtTime(c['createdAt'])}'),
@@ -718,10 +741,10 @@ class _HistoryTabState extends State<_HistoryTab> {
                     Padding(
                       padding: const EdgeInsets.all(12),
                       child: SelectableText(out.length > 4000 ? '${out.substring(0, 4000)}…' : out,
-                          style: const TextStyle(fontFamily: 'monospace', fontSize: 12)),
+                          style: context.mono(size: 12)),
                     ),
                 ],
-              );
+              ));
             },
           );
         },

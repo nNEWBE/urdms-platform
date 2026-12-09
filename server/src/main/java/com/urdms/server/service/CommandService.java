@@ -36,7 +36,8 @@ public class CommandService {
             Map.entry("logoff", Role.ADMIN),
             Map.entry("install_app", Role.ADMIN),
             Map.entry("uninstall_app", Role.ADMIN),
-            Map.entry("launch_app", Role.ADMIN));
+            Map.entry("launch_app", Role.ADMIN),
+            Map.entry("update_agent", Role.ADMIN));
 
     private static final Pattern WINGET_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+-]{1,127}");
 
@@ -46,12 +47,13 @@ public class CommandService {
     private final Hub hub;
     private final AuditService audit;
     private final ObjectMapper json;
+    private final AgentReleaseService releases;
     private final Map<String, CompletableFuture<CommandRecord>> waiting = new ConcurrentHashMap<>();
 
     public CommandService(CommandRecordRepository repo, DeviceRepository devices, CatalogItemRepository catalog,
-                          Hub hub, AuditService audit, ObjectMapper json) {
+                          Hub hub, AuditService audit, ObjectMapper json, AgentReleaseService releases) {
         this.repo = repo; this.devices = devices; this.catalog = catalog;
-        this.hub = hub; this.audit = audit; this.json = json;
+        this.hub = hub; this.audit = audit; this.json = json; this.releases = releases;
         hub.onCommandResult(this::complete);
     }
 
@@ -109,6 +111,14 @@ public class CommandService {
                 String p = String.valueOf(a.getOrDefault("path", ""));
                 if (p.isBlank() || p.length() > 400 || !p.toLowerCase(Locale.ROOT).matches(".*\\.(exe|lnk)$"))
                     throw bad("launch_app.path must be an .exe or .lnk path");
+            }
+            case "update_agent" -> {
+                // The checksum the agent verifies against comes from the published release, never from
+                // the caller, so nobody can talk a PC into accepting a different build.
+                if (!releases.exists()) throw bad("Publish an agent build before pushing an update");
+                a.clear();
+                a.put("sha256", releases.sha256());
+                a.put("version", releases.info().get("version"));
             }
             case "restart", "shutdown" -> {
                 int delay = Integer.parseInt(String.valueOf(a.getOrDefault("delaySeconds", 30)));

@@ -1,0 +1,9 @@
+# Override for testing on the bare IP over plain HTTP:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.http.yml up -d --build
+services:
+  caddy:
+    ports: !override ["80:80"]
+    volumes: !override
+      - ./Caddyfile.http:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config

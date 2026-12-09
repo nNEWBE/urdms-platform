@@ -27,18 +27,21 @@ class Api extends ChangeNotifier {
   bool get isAdmin => role == 'ADMIN';
   bool get isOperator => role == 'ADMIN' || role == 'OPERATOR';
 
-  /// When the web build is served by the server itself, the server is the page origin.
+  /// Web build served by the server itself: the page origin. Android/Windows: empty until the user
+  /// enters an address once; after that the last-used address is restored from saved preferences.
   static String defaultServer() {
     if (kIsWeb) {
       final o = Uri.base;
       if (o.scheme.startsWith('http') && o.port != 0) return o.origin;
     }
-    return 'http://192.168.1.10:8080';
+    return '';
   }
 
   static String defaultAi(String server) {
     final u = Uri.tryParse(server);
     if (u == null || u.host.isEmpty) return 'http://localhost:8090';
+    // HTTPS deployments (Caddy) expose the AI service on the same origin under /ai.
+    if (u.scheme == 'https') return '${u.origin}/ai';
     return u.replace(port: 8090, path: '').toString().replaceAll(RegExp(r'/$'), '');
   }
 
@@ -75,6 +78,8 @@ class Api extends ChangeNotifier {
 
   Future<void> login(String server, String user, String pass) async {
     baseUrl = _clean(server);
+    // Remember the address even if the login fails (typo in the password), so it need not be retyped.
+    await (await SharedPreferences.getInstance()).setString('baseUrl', baseUrl);
     final r = await post('/api/auth/login', {'username': user, 'password': pass});
     token = r['token'];
     username = r['username'];
@@ -113,6 +118,30 @@ class Api extends ChangeNotifier {
   Future<dynamic> post(String path, [Object? body]) => _send('POST', path, body);
   Future<dynamic> put(String path, [Object? body]) => _send('PUT', path, body);
   Future<dynamic> delete(String path) => _send('DELETE', path);
+
+  /// Uploads bytes as multipart/form-data (used to publish an agent build to the server).
+  Future<dynamic> upload(String path, String filename, List<int> bytes, [Map<String, String>? fields]) async {
+    final req = http.MultipartRequest('POST', Uri.parse('$baseUrl$path'))
+      ..headers.addAll({if (token != null) 'Authorization': 'Bearer $token'})
+      ..fields.addAll(fields ?? const {})
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    http.Response r;
+    try {
+      r = await http.Response.fromStream(await req.send().timeout(const Duration(minutes: 10)));
+    } catch (e) {
+      throw ApiException(0, 'Cannot reach server at $baseUrl ($e)');
+    }
+    dynamic data;
+    if (r.body.isNotEmpty) {
+      try {
+        data = jsonDecode(utf8.decode(r.bodyBytes));
+      } catch (_) {
+        data = r.body;
+      }
+    }
+    if (r.statusCode >= 200 && r.statusCode < 300) return data;
+    throw ApiException(r.statusCode, data is Map && data['message'] != null ? data['message'].toString() : 'HTTP ${r.statusCode}');
+  }
 
   Future<dynamic> _send(String method, String path, [Object? body]) async {
     final uri = Uri.parse('$baseUrl$path');

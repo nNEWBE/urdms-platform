@@ -92,7 +92,17 @@ public class Hub {
         return s != null && s.isOpen();
     }
 
-    public List<Map<String, Object>> iceServers() { return ice.getIceServers(); }
+    public List<Map<String, Object>> iceServers() {
+        // Spring binds a nested YAML list inside Map<String,Object> as an index-keyed Map ({"0":..,"1":..}).
+        // WebRTC clients need "urls" as a string or array, so turn such maps back into lists.
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> s : ice.getIceServers()) {
+            Map<String, Object> c = new LinkedHashMap<>(s);
+            if (c.get("urls") instanceof Map<?, ?> m) c.put("urls", new ArrayList<>(m.values()));
+            out.add(c);
+        }
+        return out;
+    }
 
     /** Device + live state as a flat JSON object for consoles. */
     public ObjectNode view(Device d) {
@@ -129,6 +139,10 @@ public class Hub {
         if (l.networkLoggingActive != null) n.put("networkLoggingActive", l.networkLoggingActive);
         if (l.telemetryMode != null) n.put("telemetryMode", l.telemetryMode);
         if (l.lastTelemetryAt != null) n.put("lastTelemetryAt", l.lastTelemetryAt.toString());
+        if (l.battery != null) n.put("battery", l.battery);
+        if (l.network != null) n.put("network", l.network);
+        if (l.formFactor != null) n.put("formFactor", l.formFactor);
+        if (l.controlEnabled != null) n.put("controlEnabled", l.controlEnabled);
         return n;
     }
 
@@ -164,7 +178,7 @@ public class Hub {
             devices.save(d);
             deviceChanged(d);
             send(ws, Map.of("type", "welcome", "deviceId", d.id, "name", nz(d.name, d.hostname),
-                    "iceServers", iceServers()));
+                    "lab", nz(d.lab, ""), "iceServers", iceServers()));
             if ("android".equalsIgnoreCase(d.platform)) {
                 send(ws, policyService.toAgentMessage(policyService.current()));
             }
@@ -196,8 +210,9 @@ public class Hub {
             case "hello" -> devices.findById(deviceId).ifPresent(d -> {
                 d.hostname = text(m, "hostname", d.hostname);
                 d.os = text(m, "os", d.os);
-                d.platform = text(m, "platform", d.platform);
+                d.platform = java.util.Optional.ofNullable(text(m, "platform", d.platform)).map(x -> x.toLowerCase(Locale.ROOT)).orElse(null);
                 d.agentVersion = text(m, "agentVersion", d.agentVersion);
+                d.agentHash = text(m, "agentHash", d.agentHash);
                 if (d.name == null || d.name.isBlank()) d.name = d.hostname;
                 LiveState l = live(deviceId);
                 if (m.hasNonNull("managementMode")) l.managementMode = text(m, "managementMode", l.managementMode);
@@ -283,6 +298,11 @@ public class Hub {
         if (m.hasNonNull("securityLoggingActive")) l.securityLoggingActive = m.get("securityLoggingActive").asBoolean();
         if (m.hasNonNull("networkLoggingActive")) l.networkLoggingActive = m.get("networkLoggingActive").asBoolean();
         if (m.hasNonNull("telemetryMode")) l.telemetryMode = text(m, "telemetryMode", null);
+        // Optional mobile telemetry; PC agents never send these, so they stay null for PCs.
+        l.battery = m.has("battery") && m.get("battery").canConvertToInt() ? Math.max(0, Math.min(100, m.get("battery").asInt())) : null;
+        l.network = m.has("network") ? trunc(m.get("network").asText(null), 40) : null;
+        l.formFactor = m.has("formFactor") ? trunc(m.get("formFactor").asText(null), 12) : null;
+        l.controlEnabled = m.has("controlEnabled") ? m.get("controlEnabled").asBoolean() : null;
 
         String hay = (nz(l.foregroundApp, "") + " " + nz(l.foregroundTitle, "")).toLowerCase(Locale.ROOT).replace(" ", "");
         final String alert = blocklist.stream()
@@ -476,6 +496,10 @@ public class Hub {
     }
 
     private static String nz(String a, String b) { return a == null || a.isBlank() ? b : a; }
+
+    private static String trunc(String v, int max) {
+        return v == null ? null : (v.length() > max ? v.substring(0, max) : v);
+    }
 
     private static String text(JsonNode m, String f, String def) {
         String v = m.path(f).asText(null);

@@ -17,12 +17,24 @@ public final class AgentMain {
         try { UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName()); } catch (Exception ignored) { }
 
         if (args.length >= 3 && args[0].equals("--pair")) {
-            AgentConfig c = Pairing.pair(args[1], args[2]);
+            AgentConfig c;
+            try {
+                c = Pairing.pair(args[1], args[2]);
+            } catch (Exception e) {
+                // Device mode in the console app shows this line to the user, so keep it readable.
+                String why = e.getMessage() == null || e.getMessage().isBlank()
+                        ? "cannot reach " + args[1]
+                        : e.getMessage();
+                System.err.println("Pairing failed: " + why);
+                System.exit(1);
+                return;
+            }
             System.out.println("Paired as device " + c.deviceId + ". Config: " + AgentConfig.file());
             if (args.length < 4 || !args[3].equals("--run")) return;
         }
         if (args.length >= 1 && args[0].equals("--unpair")) {
             java.nio.file.Files.deleteIfExists(AgentConfig.file());
+            AgentState.clear();
             System.out.println("Removed " + AgentConfig.file());
             return;
         }
@@ -40,6 +52,7 @@ public final class AgentMain {
         ServerConnection conn = new ServerConnection(cfg);
         AgentConfig finalCfg = cfg;
         SwingUtilities.invokeAndWait(() -> new TrayUi(conn, finalCfg).install());
+        AgentState.publish(conn);
         conn.start();
         Thread.currentThread().join();
     }

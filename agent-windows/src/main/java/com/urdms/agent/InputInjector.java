@@ -85,16 +85,36 @@ public final class InputInjector {
         send(mouse(0, 0, 0, f));
     }
 
-    /** dy > 0 scrolls down (browser convention); dx > 0 scrolls right. */
-    public static void wheel(double dx, double dy) {
-        if (dy != 0) {
-            int notches = Math.max(1, (int) Math.round(Math.abs(dy) / 100.0));
-            send(mouse(0, 0, (dy > 0 ? -1 : 1) * 120 * notches, MOUSEEVENTF_WHEEL));
+    /** Wheel units (120 = one notch) not yet sent, per axis; see {@link #wheel}. */
+    private static double wheelRestX, wheelRestY;
+
+    /**
+     * dy > 0 scrolls down (browser convention); dx > 0 scrolls right. Values are viewer pixels.
+     *
+     * <p>A mouse wheel arrives as one large step per notch (60-120 px depending on the viewer) and
+     * keeps the familiar one-notch-per-click feel. A touchpad arrives as many small steps; those are
+     * passed on as fractional wheel units (Windows supports deltas below 120), with the remainder
+     * carried over, so two-finger scrolling is smooth instead of jumping a full notch per event.
+     */
+    public static synchronized void wheel(double dx, double dy) {
+        int y = wheelUnits(dy, true);
+        if (y != 0) send(mouse(0, 0, -y, MOUSEEVENTF_WHEEL));
+        int x = wheelUnits(dx, false);
+        if (x != 0) send(mouse(0, 0, x, MOUSEEVENTF_HWHEEL));
+    }
+
+    private static int wheelUnits(double px, boolean vertical) {
+        if (px == 0) return 0;
+        if (Math.abs(px) >= 50) {
+            // Discrete wheel notch: whole notches, at least one.
+            if (vertical) wheelRestY = 0; else wheelRestX = 0;
+            int notches = Math.max(1, (int) Math.round(Math.abs(px) / 100.0));
+            return (px > 0 ? 1 : -1) * 120 * notches;
         }
-        if (dx != 0) {
-            int notches = Math.max(1, (int) Math.round(Math.abs(dx) / 100.0));
-            send(mouse(0, 0, (dx > 0 ? 1 : -1) * 120 * notches, MOUSEEVENTF_HWHEEL));
-        }
+        double total = px * 1.2 + (vertical ? wheelRestY : wheelRestX);
+        int whole = (int) total;
+        if (vertical) wheelRestY = total - whole; else wheelRestX = total - whole;
+        return whole;
     }
 
     private static WinUser.INPUT key(int vk, int scan, int flags) {

@@ -39,4 +39,10 @@ public class LiveState {
     public volatile Boolean networkLoggingActive;
     public volatile String telemetryMode;
     public volatile Instant lastTelemetryAt;
+
+    /** Optional mobile-agent telemetry (Android): battery %, charging, network type, phone|tablet, accessibility control on. */
+    public volatile Integer battery;
+    public volatile String network;
+    public volatile String formFactor;
+    public volatile Boolean controlEnabled;
 }

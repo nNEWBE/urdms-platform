@@ -16,6 +16,8 @@ public class Device {
     public String os;
     public String ip;
     public String agentVersion;
+    /** SHA-256 of the agent build this device is running, so "needs update" is exact, not a version guess. */
+    public String agentHash;
     public String lab = "Lab 1";
     /** Seat map position (1-based). */
     public Integer seatRow;

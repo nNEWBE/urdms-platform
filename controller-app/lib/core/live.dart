@@ -194,3 +194,12 @@ String fmtUptime(num? s) {
   if (d.inHours > 0) return '${d.inHours}h ${d.inMinutes % 60}m';
   return '${d.inMinutes}m';
 }
+
+/// True for devices enrolled by the Android agent (phones and tablets).
+bool isMobileDevice(Map<String, dynamic> d) => (d['platform'] ?? '').toString().toLowerCase() == 'android';
+
+/// "Tablet" or "Phone" (the agent reports formFactor; older agents fall back to "Phone").
+String mobileKind(Map<String, dynamic> d) => d['formFactor'] == 'tablet' ? 'Tablet' : 'Phone';
+
+/// Battery percent if the agent reported one.
+int? batteryOf(Map<String, dynamic> d) => d['battery'] is num ? (d['battery'] as num).round() : null;

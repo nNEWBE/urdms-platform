@@ -1,13 +1,25 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- Server + WebRTC connections -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <!-- JARVIS push-to-talk -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+    <!-- Device mode: this phone as a managed device (com.urdms.agent) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <!-- Device mode voice calls: only while the person at the phone has tapped "Allow mic" -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission"/>
     <!-- usesCleartextTraffic: the lab server is normally plain http:// on the LAN -->
     <application
-        android:label="URDMS Console"
+        android:label="URDMS"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true">
@@ -28,11 +40,68 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- urdms://pair links are handed to Dart over the "urdms/agent" channel, not Flutter's router. -->
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- Console "Add mobile device" QR code: urdms://pair?server=https://host&code=123456 (prefills Device mode). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="urdms" android:host="pair"/>
+            </intent-filter>
         </activity>
+
+        <!-- Device mode: Android's own screen-capture consent dialog. -->
+        <activity
+            android:name="com.urdms.agent.ProjectionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="com.urdms.agent.consent"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Device mode: voice-call consent (Allow mic / Keep my mic off) and the mic permission request. -->
+        <activity
+            android:name="com.urdms.agent.VoiceActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="com.urdms.agent.consent"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- Device mode: restart the agent after a reboot or an app update, if paired. -->
+        <receiver android:name="com.urdms.agent.BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+
+        <service
+            android:name="com.urdms.agent.AgentService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|mediaProjection|microphone">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the device connected to the organization's device-management server" />
+        </service>
+
+        <!-- Device mode, optional: remote touch control. The user must switch it on in Accessibility settings. -->
+        <service
+            android:name="com.urdms.agent.ControlService"
+            android:exported="false"
+            android:label="@string/control_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_config"/>
+        </service>
+
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

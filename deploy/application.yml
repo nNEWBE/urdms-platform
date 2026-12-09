@@ -1,0 +1,10 @@
+# Mounted into the server container at /app/config/application.yml; it overrides the bundled defaults.
+# ${...} values come from the container environment (set in .env, see docker-compose.prod.yml).
+urdms:
+  ice-servers:
+    - urls: stun:${TURN_HOST}:3478
+    - urls:
+        - turn:${TURN_HOST}:3478?transport=udp
+        - turn:${TURN_HOST}:3478?transport=tcp
+      username: ${TURN_USER}
+      credential: ${TURN_PASSWORD}

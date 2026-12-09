@@ -23,7 +23,7 @@ public final class ServerConnection {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final AgentConfig cfg;
-    private final CommandExecutor commands = new CommandExecutor();
+    private final CommandExecutor commands;
     private final Map<String, RemoteSession> sessions = new ConcurrentHashMap<>();
     private final ScheduledExecutorService timers = Executors.newScheduledThreadPool(2, r -> {
         Thread t = new Thread(r, "agent-timer");
@@ -38,7 +38,7 @@ public final class ServerConnection {
     private Consumer<JsonNode> noticeListener = n -> { };
     private Consumer<JsonNode> requestsListener = n -> { };
 
-    public ServerConnection(AgentConfig cfg) { this.cfg = cfg; }
+    public ServerConnection(AgentConfig cfg) { this.cfg = cfg; this.commands = new CommandExecutor(cfg); }
 
     public void onStatus(Consumer<String> l) { statusListener = l; }
 
@@ -65,7 +65,7 @@ public final class ServerConnection {
                     statusListener.accept("Connected to " + cfg.serverUrl);
                     Log.info("Connected to " + cfg.serverUrl);
                     sendJson(Map.of("type", "hello", "hostname", SystemInfo.hostname(), "os", SystemInfo.osName(),
-                            "platform", "windows", "agentVersion", VERSION));
+                            "platform", "windows", "agentVersion", VERSION, "agentHash", AgentUpdater.selfHash()));
                     heartbeat();
                 }
 

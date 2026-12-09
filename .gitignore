@@ -2,6 +2,7 @@
 .tools/
 **/target/
 **/build/
+agent-windows/dist/
 **/.gradle/
 **/.dart_tool/
 controller-app/.flutter-plugins*
@@ -13,7 +14,6 @@ server/data/
 server/*.log
 agent-windows/dev-home/
 ai-service/*.log
-agent-android/local.properties
 *.env
 **/hs_err_pid*.log
 **/replay_pid*.log

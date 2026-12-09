@@ -18,21 +18,53 @@
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="URDMS console: monitor and control lab devices">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="urdms_controller">
+  <meta name="apple-mobile-web-app-title" content="URDMS">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg"/>
+  <link rel="alternate icon" type="image/png" href="favicon.png"/>
+  <meta name="theme-color" content="#09090B">
 
-  <title>urdms_controller</title>
+  <title>URDMS Console</title>
   <link rel="manifest" href="manifest.json">
+  <style>
+    html,body{margin:0;height:100%;background:#09090B}
+    #boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;background:#09090B;z-index:10;transition:opacity .3s ease}
+    #boot svg{width:96px;height:96px;animation:bp 1.8s ease-in-out infinite}
+    #boot .ring{transform-origin:72px 28px;animation:br 1.8s ease-out infinite}
+    #boot b{font:600 28px/1 -apple-system,"Segoe UI",system-ui,sans-serif;letter-spacing:-.6px;color:#FAFAFA}
+    @keyframes bp{0%,100%{opacity:.85;transform:scale(.97)}50%{opacity:1;transform:scale(1)}}
+    @keyframes br{0%{transform:scale(.6);opacity:.7}100%{transform:scale(1.8);opacity:0}}
+    @media (prefers-reduced-motion:reduce){#boot svg,#boot .ring{animation:none}}
+  </style>
 </head>
 <body>
+  <div id="boot" aria-label="Loading URDMS Console">
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <rect width="100" height="100" rx="24" fill="#111113" stroke="#fff" stroke-opacity=".14"/>
+      <g fill="#fff" fill-opacity=".38">
+        <circle cx="28" cy="28" r="6"/><circle cx="50" cy="28" r="6"/><circle cx="28" cy="50" r="6"/><circle cx="50" cy="50" r="6"/>
+        <circle cx="72" cy="50" r="6"/><circle cx="28" cy="72" r="6"/><circle cx="50" cy="72" r="6"/><circle cx="72" cy="72" r="6"/>
+      </g>
+      <circle class="ring" cx="72" cy="28" r="14" fill="none" stroke="#2DD4BF" stroke-width="2.4"/>
+      <circle cx="72" cy="28" r="8.5" fill="#2DD4BF"/>
+    </svg>
+    <b>urdms</b>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var b = document.getElementById('boot');
+      if (!b) return;
+      b.style.opacity = '0';
+      setTimeout(function () { b.remove(); }, 350);
+    });
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

@@ -3,7 +3,10 @@ package com.urdms.agent;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.onvoid.webrtc.*;
-import dev.onvoid.webrtc.media.audio.HeadlessAudioDeviceModule;
+import dev.onvoid.webrtc.media.MediaType;
+import dev.onvoid.webrtc.media.audio.AudioOptions;
+import dev.onvoid.webrtc.media.audio.AudioTrack;
+import dev.onvoid.webrtc.media.audio.AudioTrackSource;
 import dev.onvoid.webrtc.media.video.VideoContentHint;
 import dev.onvoid.webrtc.media.video.VideoDesktopSource;
 import dev.onvoid.webrtc.media.video.VideoTrack;
@@ -37,8 +40,12 @@ public final class RemoteSession {
     private RTCPeerConnection pc;
     private VideoDesktopSource source;
     private VideoTrack track;
+    private RTCRtpSender sender;
     private RTCDataChannel input;
     private RTCDataChannel mouse;
+    private boolean fineTimer;
+    private volatile StreamStats.Snapshot lastStats;
+    private int statsReports;
     private final List<RTCIceCandidate> pendingRemote = new ArrayList<>();
     private boolean remoteSet;
     private volatile boolean closed;
@@ -49,18 +56,37 @@ public final class RemoteSession {
     });
     private volatile String lastClipboard;
 
+    // Voice call (control sessions only). The audio channel exists from the start so a call needs
+    // no renegotiation, but no microphone is attached - and so none is opened - until the person
+    // at this PC clicks "Allow microphone".
+    private final String viewer;
+    private final String bannerText;
+    private final Object voiceLock = new Object();
+    private RTCRtpTransceiver audio;
+    private AudioTrack micTrack;
+    private VoicePanel voicePanel;
+    private boolean voiceOn;
+    private boolean micOn;
+
     public RemoteSession(String id, String viewer, boolean control, JsonNode iceServers,
                          Consumer<Map<String, Object>> signalOut, Runnable onClosed) {
         this.id = id;
+        this.viewer = viewer;
         this.control = control;
         this.signalOut = signalOut;
         this.onClosed = onClosed;
-        SessionBanner.add(id, (control ? "Remote control by " : "Screen viewed by ") + viewer);
+        this.bannerText = (control ? "Remote control by " : "Screen viewed by ") + viewer;
+        SessionBanner.add(id, bannerText);
         start(iceServers);
     }
 
+    private static final VideoTuning.Options VIDEO = VideoTuning.Options.fromSystem();
+
     private static synchronized PeerConnectionFactory factory() {
-        if (factory == null) factory = new PeerConnectionFactory(new HeadlessAudioDeviceModule());
+        if (factory == null) {
+            Log.info("Remote screen: " + VIDEO);
+            factory = VideoTuning.createFactory(VIDEO);
+        }
         return factory;
     }
 
@@ -98,25 +124,30 @@ public final class RemoteSession {
         List<DesktopSource> screens = capturer.getDesktopSources();
         capturer.dispose();
         long sourceId = screens.size() == 1 ? screens.get(0).id : -1;
+        VideoTuning.acquireFineTimer();
+        fineTimer = true;
         source = new VideoDesktopSource();
-        source.setFrameRate(30);
-        source.setMaxFrameSize(2560, 1600);
+        VideoTuning.configureSource(source, VIDEO);
         source.setSourceId(sourceId, false);
         source.start();
 
         track = factory().createVideoTrack("screen", source);
-        track.setContentHint(VideoContentHint.DETAIL);
-        RTCRtpSender sender = pc.addTrack(track, List.of("desktop"));
-        try {
-            RTCRtpSendParameters p = sender.getParameters();
-            p.degradationPreference = RTCDegradationPreference.MAINTAIN_RESOLUTION;
-            for (RTCRtpEncodingParameters e : p.encodings) {
-                e.maxBitrate = 8_000_000;
-                e.maxFramerate = 30.0;
+        // DETAIL/TEXT put libwebrtc in screen-share mode, which spends its budget on a sharp still
+        // picture and throttles the frame rate - the main reason control used to feel sluggish here.
+        // MOTION encodes as realtime video, which is what the Android agent already does.
+        track.setContentHint(VideoContentHint.MOTION);
+        sender = pc.addTrack(track, List.of("desktop"));
+        VideoTuning.prepareSender(factory(), pc, sender, VIDEO);
+
+        if (control && VideoTuning.audioAvailable()) {
+            RTCRtpTransceiverInit a = new RTCRtpTransceiverInit();
+            a.direction = RTCRtpTransceiverDirection.SEND_RECV;
+            a.streamIds = List.of("desktop"); // same stream as the screen, so web viewers play it
+            try {
+                audio = pc.addTransceiver(MediaType.AUDIO, a);
+            } catch (Exception e) {
+                Log.warn("Voice channel unavailable: " + e.getMessage());
             }
-            sender.setParameters(p);
-        } catch (Exception e) {
-            Log.warn("Could not set encoder parameters: " + e.getMessage());
         }
 
         RTCDataChannelInit reliable = new RTCDataChannelInit();
@@ -152,6 +183,30 @@ public final class RemoteSession {
         });
 
         if (control) clipboardPoller.scheduleWithFixedDelay(this::pushClipboard, 1, 1, TimeUnit.SECONDS);
+        clipboardPoller.scheduleWithFixedDelay(this::reportStats, 3, 3, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Every few seconds: what limits this stream (cpu / bandwidth / none), the encoder actually in
+     * use and the real frame rates. Logged, and sent to the viewer for its status line.
+     */
+    private void reportStats() {
+        if (closed || pc == null || sender == null) return;
+        try {
+            pc.getStats(sender, report -> {
+                StreamStats.Snapshot now = StreamStats.sender(report);
+                StreamStats.Snapshot prev = lastStats;
+                lastStats = now;
+                if (prev == null) return;
+                Map<String, Object> d = StreamStats.delta(prev, now);
+                if (++statsReports % 10 == 1) Log.info("Session " + id + ": " + StreamStats.line(d));
+                Map<String, Object> m = new HashMap<>(d);
+                m.put("t", "stats");
+                send(m);
+            });
+        } catch (Exception e) {
+            Log.warn("stats failed: " + e.getMessage());
+        }
     }
 
     private RTCDataChannelObserver observer(RTCDataChannel ch) {
@@ -188,6 +243,7 @@ public final class RemoteSession {
             case "key" -> InputInjector.hidKey(m.path("code").asLong(), m.path("down").asBoolean());
             case "text" -> InputInjector.text(m.path("s").asText());
             case "special" -> special(m.path("k").asText());
+            case "voice" -> voice(m.path("on").asBoolean());
             case "clip" -> {
                 String s = m.path("s").asText();
                 lastClipboard = s;
@@ -197,6 +253,74 @@ public final class RemoteSession {
                 });
             }
             default -> { }
+        }
+    }
+
+    // ------------------------------------------------------------------ voice call
+
+    /** The viewer started or ended a voice call. */
+    private void voice(boolean on) {
+        synchronized (voiceLock) {
+            if (audio == null) {
+                send(Map.of("t", "voice", "state", "unavailable"));
+                return;
+            }
+            if (on == voiceOn) return;
+            voiceOn = on;
+            if (on) {
+                voicePanel = new VoicePanel(viewer, this::setMic);
+                voicePanel.ask();
+                SessionBanner.add(id, bannerText + "  ·  voice call (your mic is off)");
+                send(Map.of("t", "voice", "state", "asking"));
+                Log.info("Session " + id + ": voice call started by " + viewer);
+            } else {
+                setMicLocked(false);
+                if (voicePanel != null) voicePanel.close();
+                voicePanel = null;
+                SessionBanner.add(id, bannerText);
+                send(Map.of("t", "voice", "state", "off"));
+                Log.info("Session " + id + ": voice call ended");
+            }
+        }
+    }
+
+    /** The person at this PC chose whether the viewer may hear them. */
+    private void setMic(boolean on) {
+        synchronized (voiceLock) {
+            if (!voiceOn || closed) return;
+            setMicLocked(on);
+            if (voicePanel != null) {
+                if (micOn) voicePanel.showMicOn(); else voicePanel.showMicOff();
+            }
+            SessionBanner.add(id, bannerText + (micOn ? "  ·  voice call (your mic is ON)" : "  ·  voice call (your mic is off)"));
+            send(Map.of("t", "voice", "state", micOn ? "mic_on" : "listen_only"));
+        }
+    }
+
+    private void setMicLocked(boolean on) {
+        if (on == micOn || audio == null) return;
+        try {
+            if (on) {
+                AudioOptions o = new AudioOptions();
+                // The viewer's voice comes out of this PC's speakers; without echo cancellation
+                // the microphone would send it straight back.
+                o.echoCancellation = true;
+                o.noiseSuppression = true;
+                o.autoGainControl = true;
+                o.highpassFilter = true;
+                AudioTrackSource src = factory().createAudioSource(o);
+                micTrack = factory().createAudioTrack("mic", src);
+                audio.getSender().replaceTrack(micTrack);
+            } else {
+                // Detaching the track is what makes libwebrtc close the microphone device.
+                audio.getSender().replaceTrack(null);
+                if (micTrack != null) micTrack.dispose();
+                micTrack = null;
+            }
+            micOn = on;
+            Log.info("Session " + id + ": microphone " + (on ? "on (allowed at this PC)" : "off"));
+        } catch (Exception e) {
+            Log.warn("Microphone " + (on ? "on" : "off") + " failed: " + e.getMessage());
         }
     }
 
@@ -278,6 +402,16 @@ public final class RemoteSession {
         closed = true;
         if (notifyPeer) signal("end", Map.of());
         clipboardPoller.shutdownNow();
+        synchronized (voiceLock) {
+            setMicLocked(false);
+            voiceOn = false;
+            if (voicePanel != null) voicePanel.close();
+            voicePanel = null;
+        }
+        if (fineTimer) {
+            fineTimer = false;
+            VideoTuning.releaseFineTimer();
+        }
         SessionBanner.remove(id);
         // Release native resources off the WebRTC callback thread.
         Thread.ofPlatform().daemon().start(() -> {

@@ -1,0 +1,154 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'agent_bridge.dart';
+import 'api.dart';
+
+/// Device mode on Windows.
+///
+/// The Windows agent is a Java program (webrtc-java and JNA need native libraries, so it cannot be
+/// compiled into the Flutter runner the way the Kotlin agent is on Android). It ships inside the app
+/// folder as `agent\urdms-agent.jar` with its own `agent\jre`, so the console .exe and the agent are
+/// one download. This class pairs it, runs it detached and reads the state file it keeps next to its
+/// config, which is also how a restarted console finds an agent it started earlier.
+class WindowsAgent {
+  WindowsAgent._();
+
+  static final WindowsAgent I = WindowsAgent._();
+
+  static const _tmp = r'C:\ProgramData\URDMS\tmp';
+
+  Directory get _dir {
+    final override = Platform.environment['URDMS_AGENT_DIR'];
+    if (override != null && override.isNotEmpty) return Directory(override);
+    return Directory('${File(Platform.resolvedExecutable).parent.path}\\agent');
+  }
+
+  File get _jar => File('${_dir.path}\\urdms-agent.jar');
+
+  /// The bundled runtime, or whatever `java` is on PATH when the app runs from a dev build.
+  String _java({required bool windowless}) {
+    final name = windowless ? 'javaw.exe' : 'java.exe';
+    final bundled = File('${_dir.path}\\jre\\bin\\$name');
+    return bundled.existsSync() ? bundled.path : name;
+  }
+
+  bool get installed => _jar.existsSync();
+
+  /// The agent build shipped with this console, which an admin can publish as the release for lab PCs.
+  /// [label] is the build's timestamp, which is what distinguishes one build from the next here.
+  Future<({List<int> bytes, String label})?> bundledAgent() async {
+    if (!installed) return null;
+    return (
+      bytes: await _jar.readAsBytes(),
+      label: (await _jar.lastModified()).toLocal().toString().split('.').first,
+    );
+  }
+
+  /// Same two locations `AgentConfig` picks between, most-preferred first.
+  Iterable<String> get _configDirs sync* {
+    final pd = Platform.environment['ProgramData'];
+    if (pd != null && pd.isNotEmpty) yield '$pd\\URDMS';
+    final home = Platform.environment['USERPROFILE'];
+    if (home != null && home.isNotEmpty) yield '$home\\AppData\\Roaming\\URDMS';
+  }
+
+  File? _find(String name) {
+    for (final d in _configDirs) {
+      final f = File('$d\\$name');
+      if (f.existsSync()) return f;
+    }
+    return null;
+  }
+
+  Map<String, String> _props(File? f) {
+    if (f == null) return const {};
+    final out = <String, String>{};
+    for (final line in f.readAsLinesSync()) {
+      if (line.startsWith('#')) continue;
+      final i = line.indexOf('=');
+      if (i > 0) out[line.substring(0, i).trim()] = line.substring(i + 1).trim();
+    }
+    return out;
+  }
+
+  Future<bool> _alive(int pid) async {
+    if (pid <= 0) return false;
+    final r = await Process.run('tasklist', ['/FI', 'PID eq $pid', '/NH']);
+    return r.stdout.toString().contains('$pid');
+  }
+
+  Future<AgentStatus> read() async {
+    final cfg = _props(_find('agent.properties'));
+    final paired = (cfg['token'] ?? '').isNotEmpty && (cfg['serverUrl'] ?? '').isNotEmpty;
+    final st = _props(_find('agent.state'));
+    final pid = int.tryParse(st['pid'] ?? '') ?? 0;
+    final running = await _alive(pid);
+    return AgentStatus(
+      paired: paired,
+      server: cfg['serverUrl'],
+      deviceId: int.tryParse(cfg['deviceId'] ?? '') ?? 0,
+      // The Windows agent injects input through the OS directly, so there is no extra switch to turn on.
+      touchControl: true,
+      state: running ? (st['state'] ?? 'connecting') : 'stopped',
+    );
+  }
+
+  Stream<AgentStatus> watch() async* {
+    while (true) {
+      yield await read();
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+  }
+
+  List<String> _args(List<String> rest) => [
+        '--enable-native-access=ALL-UNNAMED',
+        '-Djdk.net.unixdomain.tmpdir=$_tmp',
+        '-jar',
+        _jar.path,
+        ...rest,
+      ];
+
+  void _require() {
+    if (!installed) {
+      throw ApiException(0,
+          'The agent is not bundled with this build. Expected ${_jar.path}. Build it with agent-windows\\build-dist.cmd and reinstall.');
+    }
+  }
+
+  Future<AgentStatus> pair(String server, String code) async {
+    _require();
+    await Directory(_tmp).create(recursive: true);
+    final r = await Process.run(_java(windowless: false), _args(['--pair', server, code]));
+    if (r.exitCode != 0) {
+      final msg = '${r.stderr}'.trim().isEmpty ? '${r.stdout}'.trim() : '${r.stderr}'.trim();
+      throw ApiException(0, msg.isEmpty ? 'Pairing failed (exit ${r.exitCode}).' : msg.split('\n').last);
+    }
+    return start();
+  }
+
+  Future<AgentStatus> start() async {
+    _require();
+    final s = await read();
+    if (s.running) return s;
+    await Directory(_tmp).create(recursive: true);
+    await Process.start(_java(windowless: true), _args(const []), mode: ProcessStartMode.detached);
+    // The agent writes its state file as it comes up; give it a moment so the UI does not flash "Stopped".
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    return read();
+  }
+
+  Future<AgentStatus> stop() async {
+    final pid = int.tryParse(_props(_find('agent.state'))['pid'] ?? '') ?? 0;
+    if (pid > 0) await Process.run('taskkill', ['/PID', '$pid', '/T', '/F']);
+    final f = _find('agent.state');
+    if (f != null && f.existsSync()) f.deleteSync();
+    return read();
+  }
+
+  Future<AgentStatus> unpair() async {
+    await stop();
+    if (installed) await Process.run(_java(windowless: false), _args(['--unpair']));
+    return read();
+  }
+}
