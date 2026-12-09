@@ -183,6 +183,7 @@ public class Hub {
                 d.os = text(m, "os", d.os);
                 d.platform = java.util.Optional.ofNullable(text(m, "platform", d.platform)).map(x -> x.toLowerCase(Locale.ROOT)).orElse(null);
                 d.agentVersion = text(m, "agentVersion", d.agentVersion);
+                d.agentHash = text(m, "agentHash", d.agentHash);
                 if (d.name == null || d.name.isBlank()) d.name = d.hostname;
                 devices.save(d);
                 deviceChanged(d);

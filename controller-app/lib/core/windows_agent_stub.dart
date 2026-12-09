@@ -9,6 +9,8 @@ class WindowsAgent {
 
   bool get installed => false;
 
+  Future<({List<int> bytes, String label})?> bundledAgent() async => null;
+
   Never _no() => throw UnsupportedError('Device mode is not available in the browser.');
 
   Stream<AgentStatus> watch() => const Stream.empty();

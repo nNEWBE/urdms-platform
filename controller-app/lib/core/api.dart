@@ -119,6 +119,30 @@ class Api extends ChangeNotifier {
   Future<dynamic> put(String path, [Object? body]) => _send('PUT', path, body);
   Future<dynamic> delete(String path) => _send('DELETE', path);
 
+  /// Uploads bytes as multipart/form-data (used to publish an agent build to the server).
+  Future<dynamic> upload(String path, String filename, List<int> bytes, [Map<String, String>? fields]) async {
+    final req = http.MultipartRequest('POST', Uri.parse('$baseUrl$path'))
+      ..headers.addAll({if (token != null) 'Authorization': 'Bearer $token'})
+      ..fields.addAll(fields ?? const {})
+      ..files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    http.Response r;
+    try {
+      r = await http.Response.fromStream(await req.send().timeout(const Duration(minutes: 10)));
+    } catch (e) {
+      throw ApiException(0, 'Cannot reach server at $baseUrl ($e)');
+    }
+    dynamic data;
+    if (r.body.isNotEmpty) {
+      try {
+        data = jsonDecode(utf8.decode(r.bodyBytes));
+      } catch (_) {
+        data = r.body;
+      }
+    }
+    if (r.statusCode >= 200 && r.statusCode < 300) return data;
+    throw ApiException(r.statusCode, data is Map && data['message'] != null ? data['message'].toString() : 'HTTP ${r.statusCode}');
+  }
+
   Future<dynamic> _send(String method, String path, [Object? body]) async {
     final uri = Uri.parse('$baseUrl$path');
     http.Response r;

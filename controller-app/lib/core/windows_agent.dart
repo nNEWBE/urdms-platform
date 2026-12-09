@@ -35,6 +35,16 @@ class WindowsAgent {
 
   bool get installed => _jar.existsSync();
 
+  /// The agent build shipped with this console, which an admin can publish as the release for lab PCs.
+  /// [label] is the build's timestamp, which is what distinguishes one build from the next here.
+  Future<({List<int> bytes, String label})?> bundledAgent() async {
+    if (!installed) return null;
+    return (
+      bytes: await _jar.readAsBytes(),
+      label: (await _jar.lastModified()).toLocal().toString().split('.').first,
+    );
+  }
+
   /// Same two locations `AgentConfig` picks between, most-preferred first.
   Iterable<String> get _configDirs sync* {
     final pd = Platform.environment['ProgramData'];

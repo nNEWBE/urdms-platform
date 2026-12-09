@@ -97,11 +97,12 @@ winget or lock the workstation. The web console is a controller only.
 |---|---|
 | Lab monitor | Seat map (row × seat), live thumbnails every 2 s, foreground app, CPU/RAM, online status, search, list view |
 | Blocked apps | Patterns such as `candycrush` or `steam`. The seat turns red, a pop-up alert appears, and an audit entry is written. |
-| Remote screen | WebRTC peer-to-peer, H.264/VP8, ~30 fps, adaptive bitrate; view-only or control |
+| Remote screen | WebRTC peer-to-peer, H.264/VP8, 60 fps target, up to 16 Mbps; under load the picture scales down to hold the frame rate; view-only or control |
 | Remote control | Mouse, wheel, full keyboard (physical keys), touch (tap, two-finger scroll, right-click mode), soft-keyboard text, special keys, two-way clipboard |
 | Commands | Lock, message, restart/shutdown (30 s warning, cancelable), logoff, list/kill processes, launch app |
 | Software | Registry scan of installed apps (HKLM 64/32 + HKCU), **silent install from an approved winget catalog**, uninstall (MSI/quiet-uninstall aware) |
 | Student requests | Tray icon on the PC → request form → admin approves/rejects/replies/**installs** → student is notified |
+| Agent updates | **Admin → Updates**: publish the agent that ships with the Windows console, then push it to every lab PC that is not on that build. Each agent downloads it from its own server, checks the SHA-256 and restarts into it |
 | JARVIS | Text or push-to-talk voice (Gemini), spoken replies, tool calling with **human confirmation** for risky actions, offline fallback |
 | Security | BCrypt, JWT, roles (Admin / Operator-teacher / Viewer), hashed revocable device tokens, single-use pairing codes, rate limits, full audit log, command allow-list |
 | Transparency | A red "Screen viewed by …" banner on the PC and a tray icon. On Android, the system consent dialog and a notification. |

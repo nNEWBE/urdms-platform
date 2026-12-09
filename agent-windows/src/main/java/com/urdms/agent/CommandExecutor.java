@@ -28,6 +28,10 @@ public final class CommandExecutor {
             "lsass.exe", "services.exe", "svchost.exe", "dwm.exe", "explorer.exe", "java.exe", "javaw.exe");
     private static final Pattern WINGET_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._+-]{1,127}");
 
+    private final AgentConfig cfg;
+
+    public CommandExecutor(AgentConfig cfg) { this.cfg = cfg; }
+
     private final ExecutorService worker = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "command-worker");
         t.setDaemon(true);
@@ -71,6 +75,11 @@ public final class CommandExecutor {
             case "install_app" -> install(a.path("wingetId").asText(), a.path("name").asText());
             case "uninstall_app" -> uninstall(a.path("appKey").asText());
             case "launch_app" -> launch(a.path("path").asText());
+            // The download address is built from this agent's own server, never taken from the
+            // command, so a tampered command cannot point the updater at another host.
+            case "update_agent" -> AgentUpdater.update(
+                    cfg.serverUrl.replaceAll("/+$", "") + "/api/agents/release/jar?token=" + cfg.token,
+                    a.path("sha256").asText());
             default -> throw new IllegalArgumentException("Unsupported action: " + action);
         };
     }

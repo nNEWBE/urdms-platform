@@ -15,6 +15,7 @@ import 'jarvis_page.dart';
 import 'mobile_page.dart';
 import 'requests_page.dart';
 import 'settings_page.dart';
+import 'updates_page.dart';
 import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -53,6 +54,7 @@ class _ShellState extends State<Shell> {
         _Dest('Blocklist', Icons.block_outlined, Icons.block_rounded, 'Manage', () => const BlocklistPage()),
         _Dest('Users', Icons.manage_accounts_outlined, Icons.manage_accounts_rounded, 'Admin', () => const UsersPage(), adminOnly: true),
         _Dest('Server', Icons.memory_outlined, Icons.memory_rounded, 'Admin', () => const ServerPage(), adminOnly: true),
+        _Dest('Updates', Icons.system_update_alt_outlined, Icons.system_update_alt_rounded, 'Admin', () => const UpdatesPage(), adminOnly: true),
         _Dest('Audit Log', Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Admin', () => const AuditPage(), adminOnly: true),
         _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded, 'Admin', () => const SettingsPage()),
       ].where((d) => !d.adminOnly || Api.I.isAdmin).toList();
