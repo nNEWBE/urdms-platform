@@ -130,7 +130,7 @@ class _DeviceModePageState extends State<DeviceModePage> {
                 : 'Stopped. This $_thing shows as offline and does not restart on its own.',
             trailing: Switch(value: s.running, onChanged: _busy ? null : (v) => _run(v ? AgentBridge.start : AgentBridge.stop)),
           ),
-        if (!_win)
+        if (!_win) ...[
           AppRow(
             leading: const IconTile(Icons.touch_app_outlined),
             title: 'Remote touch control',
@@ -139,6 +139,23 @@ class _DeviceModePageState extends State<DeviceModePage> {
                 : 'Off. Turn on "URDMS remote control" in Accessibility to allow touch, lock and app monitoring.',
             trailing: AppButton(s.touchControl ? 'Settings' : 'Enable', variant: BtnVariant.outline, compact: true, onPressed: AgentBridge.openAccessibility),
           ),
+          AppRow(
+            leading: const IconTile(Icons.admin_panel_settings_outlined),
+            title: 'Enterprise device admin',
+            subtitle: s.managementMode == 'STANDARD'
+                ? 'Off. Turn on to let an administrator lock this device and see its security posture. No screen capture.'
+                : 'On (${s.managementMode}). Remote lock and security posture reporting are allowed.',
+            trailing: AppButton(s.managementMode == 'STANDARD' ? 'Activate' : 'Settings', variant: BtnVariant.outline, compact: true, onPressed: AgentBridge.activateAdmin),
+          ),
+          AppRow(
+            leading: const IconTile(Icons.timeline_rounded),
+            title: 'App usage access',
+            subtitle: s.usageAccess
+                ? 'On. App open/close and screen on/off events are logged for the administrator, per the monitoring policy.'
+                : 'Off. Allow it to log which apps are used and when. The administrator sees events, never your screen.',
+            trailing: AppButton(s.usageAccess ? 'Settings' : 'Allow', variant: BtnVariant.outline, compact: true, onPressed: AgentBridge.openUsageAccess),
+          ),
+        ],
       ]),
       if (s.paired && !_win) ...[
         const SizedBox(height: 12),

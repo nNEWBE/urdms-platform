@@ -202,4 +202,10 @@ bool isMobileDevice(Map<String, dynamic> d) => (d['platform'] ?? '').toString().
 String mobileKind(Map<String, dynamic> d) => d['formFactor'] == 'tablet' ? 'Tablet' : 'Phone';
 
 /// Battery percent if the agent reported one.
-int? batteryOf(Map<String, dynamic> d) => d['battery'] is num ? (d['battery'] as num).round() : null;
+int? batteryOf(Map<String, dynamic> d) {
+  final v = d['battery'] ?? d['batteryLevel']; // older Android agents send battery, the managed agent batteryLevel
+  return v is num ? v.round() : null;
+}
+
+/// Network type if the agent reported one (Wi-Fi, Mobile data, ... or the managed agent's WIFI / CELLULAR).
+String? networkOf(Map<String, dynamic> d) => (d['network'] ?? d['networkType'])?.toString();

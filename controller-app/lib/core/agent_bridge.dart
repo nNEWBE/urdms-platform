@@ -8,8 +8,10 @@ import 'windows_agent_stub.dart' if (dart.library.io) 'windows_agent.dart';
 /// agent compiled into the same APK; on Windows it is the Java agent bundled in the app folder (see
 /// [WindowsAgent]). Its pairing and device token are separate from the operator login in [Api].
 class AgentStatus {
-  final bool paired, touchControl, keepAccess, accessApproved;
+  final bool paired, touchControl, keepAccess, accessApproved, usageAccess;
   final String? server, lab, sharingWith;
+  /// STANDARD, DEVICE_ADMIN or DEVICE_OWNER (Android only).
+  final String managementMode;
   final int deviceId;
   final String state; // stopped, connecting, connected, disconnected, rejected
   const AgentStatus({
@@ -17,6 +19,8 @@ class AgentStatus {
     this.touchControl = false,
     this.keepAccess = true,
     this.accessApproved = false,
+    this.usageAccess = false,
+    this.managementMode = 'STANDARD',
     this.server,
     this.lab,
     this.sharingWith,
@@ -33,6 +37,8 @@ class AgentStatus {
       touchControl: m['touchControl'] == true,
       keepAccess: m['keepAccess'] != false,
       accessApproved: m['accessApproved'] == true,
+      usageAccess: m['usageAccess'] == true,
+      managementMode: m['managementMode'] as String? ?? 'STANDARD',
       server: m['server'] as String?,
       lab: (m['lab'] as String?)?.trim().isEmpty == true ? null : m['lab'] as String?,
       sharingWith: m['sharingWith'] as String?,
@@ -94,6 +100,8 @@ class AgentBridge {
   static Future<AgentStatus> setKeepAccess(bool on) => _call('setKeepAccess', {'on': on});
   static Future<AgentStatus> revokeAccess() => _call('revokeAccess');
   static Future<void> openAccessibility() => _methods.invokeMethod('openAccessibility');
+  static Future<void> activateAdmin() => _methods.invokeMethod('activateAdmin');
+  static Future<void> openUsageAccess() => _methods.invokeMethod('openUsageAccess');
 
   static Future<AgentStatus> _call(String method, [Map<String, Object?>? args]) async {
     try {

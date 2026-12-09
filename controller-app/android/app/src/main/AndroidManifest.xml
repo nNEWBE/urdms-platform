@@ -15,6 +15,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
+    <!-- Device mode monitoring: app usage events, only after the user grants Usage Access in Settings -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission"/>
     <!-- usesCleartextTraffic: the lab server is normally plain http:// on the LAN -->
@@ -23,6 +26,10 @@
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true">
+        <!-- Android Enterprise managed configurations schema (MDM / EMM can set the monitoring policy) -->
+        <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/app_restrictions"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -87,6 +94,30 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the device connected to the organization's device-management server" />
         </service>
+
+        <!-- Device mode: Doze-friendly periodic telemetry sync (JobScheduler, no notification). -->
+        <service
+            android:name="com.urdms.agent.TelemetrySyncJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
+
+        <!-- Device mode, optional: Android Enterprise Device Admin / Device Owner (remote lock, security posture). -->
+        <receiver
+            android:name="com.urdms.agent.EnterpriseAdminReceiver"
+            android:exported="true"
+            android:label="@string/admin_label"
+            android:description="@string/admin_description"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin"/>
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/>
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE"/>
+                <action android:name="android.app.action.SECURITY_LOGS_AVAILABLE"/>
+                <action android:name="android.app.action.NETWORK_LOGS_AVAILABLE"/>
+            </intent-filter>
+        </receiver>
 
         <!-- Device mode, optional: remote touch control. The user must switch it on in Accessibility settings. -->
         <service

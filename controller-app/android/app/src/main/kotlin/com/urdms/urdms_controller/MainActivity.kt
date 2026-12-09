@@ -1,6 +1,7 @@
 package com.urdms.urdms_controller
 
 import android.Manifest
+import android.app.admin.DevicePolicyManager
 import android.content.Intent
 import android.os.Build
 import android.os.Handler
@@ -8,7 +9,10 @@ import android.os.Looper
 import android.provider.Settings
 import com.urdms.agent.AgentService
 import com.urdms.agent.ControlService
+import com.urdms.agent.EnterpriseAdminReceiver
+import com.urdms.agent.ManagedPolicyManager
 import com.urdms.agent.Prefs
+import com.urdms.agent.TelemetrySyncJobService
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -49,6 +53,7 @@ class MainActivity : FlutterActivity() {
                         result.success(status())
                     }
                     "unpair" -> {
+                        TelemetrySyncJobService.cancel(this@MainActivity)
                         stopService(Intent(this@MainActivity, AgentService::class.java))
                         Prefs.clear(this@MainActivity)
                         result.success(status())
@@ -61,6 +66,14 @@ class MainActivity : FlutterActivity() {
                         result.success(status())
                     }
                     "openAccessibility" -> { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); result.success(null) }
+                    // Optional managed-device features; each one is switched on by the person holding the phone.
+                    "activateAdmin" -> {
+                        startActivity(Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, EnterpriseAdminReceiver.componentName(this@MainActivity))
+                            .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(com.urdms.urdms_controller.R.string.admin_description)))
+                        result.success(null)
+                    }
+                    "openUsageAccess" -> { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); result.success(null) }
                     else -> result.notImplemented()
                 }
             }
@@ -102,6 +115,8 @@ class MainActivity : FlutterActivity() {
         "sharingWith" to AgentService.sharingWith,
         "accessApproved" to AgentService.accessApproved,
         "touchControl" to (ControlService.instance != null),
+        "managementMode" to EnterpriseAdminReceiver.managementMode(this),
+        "usageAccess" to ManagedPolicyManager.hasUsageAccess(this),
     )
 
     private fun startAgent() {

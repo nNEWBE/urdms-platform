@@ -6,7 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -38,6 +41,8 @@ import java.util.concurrent.TimeUnit
 /**
  * Foreground service: keeps the WebSocket to the URDMS server, sends heartbeats,
  * runs allow-listed commands and hosts WebRTC screen sessions (after user consent).
+ * Managed-device monitoring (telemetry, activity logs, policy) uses official Android APIs only and never touches
+ * screen capture; screen viewing stays behind the per-session consent below.
  * Control sessions can carry a two-way voice call; the microphone opens only after the person
  * at the device taps "Allow mic" (see [RtcSession.voice] and [VoiceActivity]).
  */
@@ -82,6 +87,29 @@ class AgentService : Service() {
     private var session: RtcSession? = null
     private var host: CaptureHost? = null
 
+    /** An EMM changed the managed configuration: re-apply the policy and restart the monitoring timers. */
+    private val restrictionsReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            ManagedPolicyManager.applyDeviceOwnerPolicies(context)
+            ActivityLogCollector.recordPolicyEvent(context, "MANAGED_CONFIG_CHANGED", "EMM Restrictions updated")
+            rescheduleMonitoring()
+        }
+    }
+
+    private val heartbeatRunnable = object : Runnable {
+        override fun run() {
+            sendTelemetryHeartbeat()
+            if (!stopped) main.postDelayed(this, ManagedPolicyManager.current(this@AgentService).heartbeatIntervalSec * 1000L)
+        }
+    }
+
+    private val activityRunnable = object : Runnable {
+        override fun run() {
+            collectAndFlushActivityLogs()
+            if (!stopped) main.postDelayed(this, ManagedPolicyManager.current(this@AgentService).activityBatchIntervalSec * 1000L)
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -90,12 +118,13 @@ class AgentService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_AGENT, "Lab monitoring status", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_SESSION, "Lab monitoring: remote session requests", NotificationManager.IMPORTANCE_HIGH))
+        ManagedPolicyManager.applyDeviceOwnerPolicies(this)
+        TelemetrySyncJobService.schedule(this)
+        registerReceiver(restrictionsReceiver, IntentFilter(Intent.ACTION_APPLICATION_RESTRICTIONS_CHANGED))
         startFg("Connecting to ${Prefs.server(this)}", false)
         publish("connecting")
         connect()
-        main.postDelayed(object : Runnable {
-            override fun run() { heartbeat(); if (!stopped) main.postDelayed(this, 5000) }
-        }, 3000)
+        rescheduleMonitoring()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -108,6 +137,9 @@ class AgentService : Service() {
     override fun onDestroy() {
         stopped = true
         instance = null
+        main.removeCallbacks(heartbeatRunnable)
+        main.removeCallbacks(activityRunnable)
+        runCatching { unregisterReceiver(restrictionsReceiver) }
         session?.close(true)
         releaseHost()
         ws?.close(1000, "stopped")
@@ -166,8 +198,14 @@ class AgentService : Service() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 connected = true; backoff = 1
                 send(JSONObject().put("type", "hello").put("hostname", "${Build.MANUFACTURER} ${Build.MODEL}")
-                    .put("os", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})").put("platform", "android").put("agentVersion", "1.0.0"))
-                main.post { startFg("Connected to $server", session != null) }
+                    .put("os", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})").put("platform", "android").put("agentVersion", "1.1.0")
+                    .put("managementMode", EnterpriseAdminReceiver.managementMode(this@AgentService))
+                    .put("telemetryMode", TelemetryCollector.TELEMETRY_MODE))
+                main.post {
+                    startFg("Connected to $server", session != null)
+                    sendTelemetryHeartbeat()
+                    collectAndFlushActivityLogs()
+                }
                 publish("connected")
             }
             override fun onMessage(webSocket: WebSocket, text: String) { main.post { handle(JSONObject(text)) } }
@@ -190,17 +228,14 @@ class AgentService : Service() {
         }
     }
 
-    fun send(o: JSONObject) { ws?.send(o.toString()) }
+    fun send(o: JSONObject): Boolean = ws?.send(o.toString()) == true
 
-    private fun heartbeat() {
+    /** Managed-device telemetry, plus the fields the console shows for every phone (kind, touch control, foreground app). */
+    private fun sendTelemetryHeartbeat() {
         if (!connected) return
-        val am = getSystemService(ActivityManager::class.java)
-        val mi = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val bm = getSystemService(BatteryManager::class.java)
-        val battery = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        val hb = JSONObject().put("type", "heartbeat").put("ramUsed", mi.totalMem - mi.availMem).put("ramTotal", mi.totalMem)
-            .put("uptime", SystemClock.elapsedRealtime() / 1000)
-            .put("battery", battery).put("charging", bm.isCharging).put("network", networkType())
+        val hb = TelemetryCollector.collectHeartbeat(this, ManagedPolicyManager.current(this))
+        hb.optInt("batteryLevel", -1).takeIf { it >= 0 }?.let { hb.put("battery", it) }
+        hb.put("network", networkType())
             .put("formFactor", if (resources.configuration.smallestScreenWidthDp >= 600) "tablet" else "phone")
             .put("controlEnabled", ControlService.instance != null)
         // Foreground app needs the (optional) Accessibility service; without it only the battery is shown.
@@ -209,6 +244,27 @@ class AgentService : Service() {
             hb.put("foregroundApp", pkg).put("foregroundTitle", label)
         }
         send(hb)
+    }
+
+    /** Reads new usage events into the local buffer and sends what is waiting; returns how many events were new. */
+    private fun collectAndFlushActivityLogs(): Int {
+        val policy = ManagedPolicyManager.current(this)
+        val newlyCollected = ActivityLogCollector.collectUsageEvents(this, policy)
+        if (connected) {
+            val batch = ActivityLogBuffer.peekBatch(this, 60)
+            if (batch.isNotEmpty() && send(JSONObject().put("type", "activity_logs").put("events", JSONArray(batch)))) {
+                ActivityLogBuffer.dropFirst(this, batch.size)
+            }
+        }
+        return newlyCollected
+    }
+
+    private fun rescheduleMonitoring() {
+        main.removeCallbacks(heartbeatRunnable)
+        main.removeCallbacks(activityRunnable)
+        if (stopped) return
+        main.postDelayed(heartbeatRunnable, 2000)
+        main.postDelayed(activityRunnable, 5000)
     }
 
     private fun networkType(): String {
@@ -232,6 +288,12 @@ class AgentService : Service() {
                 if (lab != Prefs.lab(this)) { Prefs.saveLab(this, lab); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false); publish() }
             }
             "command" -> runCommand(m)
+            "monitoring_policy" -> {
+                ManagedPolicyManager.saveFromServer(this, m)
+                ActivityLogCollector.recordPolicyEvent(this, "POLICY_SYNCED",
+                    "privacy=${m.optString("privacyMode", "STANDARD")}, telemetry=${m.optBoolean("telemetryEnabled", true)}")
+                rescheduleMonitoring()
+            }
             "session_start" -> if (host != null) startSession(m.optString("sessionId"), m) else askConsent(m)
             "signal" -> {
                 val sid = m.optString("sessionId")
@@ -248,25 +310,45 @@ class AgentService : Service() {
         val id = m.optString("commandId")
         val action = m.optString("action")
         val args = m.optJSONObject("args") ?: JSONObject()
+        val dpm = EnterpriseAdminReceiver.dpm(this)
+        val admin = EnterpriseAdminReceiver.componentName(this)
         val (ok, out) = try {
             when (action) {
                 "message" -> { notify("Message from ${args.optString("from", "admin")}: ${args.optString("text")}"); true to "Notification shown" }
                 "list_apps" -> {
                     val arr = JSONArray()
+                    val isOwner = dpm.isDeviceOwnerApp(packageName)
                     packageManager.getInstalledApplications(0)
                         .filter { it.flags and ApplicationInfo.FLAG_SYSTEM == 0 }
                         .sortedBy { packageManager.getApplicationLabel(it).toString().lowercase() }
                         .forEach {
                             val v = runCatching { packageManager.getPackageInfo(it.packageName, 0).versionName }.getOrNull()
                             arr.put(JSONObject().put("appKey", it.packageName).put("name", packageManager.getApplicationLabel(it).toString())
-                                .put("version", v).put("publisher", it.packageName).put("scope", "user").put("silentUninstall", false))
+                                .put("version", v).put("publisher", it.packageName).put("scope", "user").put("silentUninstall", isOwner))
                         }
                     true to arr.toString()
                 }
                 "lock" -> {
                     val ctl = ControlService.instance
-                    if (ctl == null) false to "Cannot lock: the URDMS remote control (Accessibility) service is not enabled on the device"
-                    else if (ctl.lockScreen()) true to "Screen locked" else false to "Locking needs Android 9 or newer"
+                    if (dpm.isDeviceOwnerApp(packageName) || dpm.isAdminActive(admin)) {
+                        dpm.lockNow()
+                        ActivityLogCollector.recordPolicyEvent(this, "REMOTE_LOCK", "Device locked via DevicePolicyManager")
+                        true to "Device locked via DevicePolicyManager"
+                    } else if (ctl != null) {
+                        if (ctl.lockScreen()) true to "Screen locked" else false to "Locking needs Android 9 or newer"
+                    } else false to "Cannot lock: activate the Enterprise Device Admin, or enable the URDMS remote control (Accessibility) service, on the device"
+                }
+                "sync_telemetry" -> {
+                    val newEvents = collectAndFlushActivityLogs()
+                    val hb = TelemetryCollector.collectHeartbeat(this, ManagedPolicyManager.current(this))
+                    send(hb)
+                    true to JSONObject()
+                        .put("managementMode", hb.optString("managementMode"))
+                        .put("telemetryMode", hb.optString("telemetryMode"))
+                        .put("usageAccessGranted", hb.optBoolean("usageAccessGranted"))
+                        .put("newActivityEvents", newEvents)
+                        .put("pendingBuffer", ActivityLogBuffer.pendingCount(this))
+                        .toString()
                 }
                 "launch_app" -> {
                     val pkg = args.optString("appKey").ifBlank { args.optString("package") }
@@ -275,9 +357,20 @@ class AgentService : Service() {
                     else { startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true to "Launch requested (Android may ask the user while the screen is locked or the app is in the background)" }
                 }
                 "uninstall_app" -> {
-                    // Ordinary apps cannot uninstall silently: Android asks the user to confirm.
-                    startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:" + args.optString("appKey"))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    true to "Uninstall prompt shown to the user on the device"
+                    val pkg = args.optString("appKey")
+                    if (pkg.isBlank()) {
+                        false to "appKey is required"
+                    } else if (dpm.isDeviceOwnerApp(packageName)) {
+                        // Device Owner: silent uninstall through PackageInstaller.
+                        val pi = PendingIntent.getBroadcast(this, pkg.hashCode(), Intent("com.urdms.agent.UNINSTALL_RESULT").setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
+                        packageManager.packageInstaller.uninstall(pkg, pi.intentSender)
+                        ActivityLogCollector.recordPolicyEvent(this, "ENTERPRISE_UNINSTALL", "Silent uninstall initiated for $pkg")
+                        true to "Silent uninstall requested via Device Owner PackageInstaller"
+                    } else {
+                        // Ordinary apps cannot uninstall silently: Android asks the user to confirm.
+                        startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true to "Uninstall prompt shown to the user on the device"
+                    }
                 }
                 else -> false to "'$action' is not supported on Android (shutdown, restart, process control and silent install need Device Owner mode)"
             }
