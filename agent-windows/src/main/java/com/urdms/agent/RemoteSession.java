@@ -99,20 +99,29 @@ public final class RemoteSession {
         capturer.dispose();
         long sourceId = screens.size() == 1 ? screens.get(0).id : -1;
         source = new VideoDesktopSource();
-        source.setFrameRate(30);
+        source.setFrameRate(60);
         source.setMaxFrameSize(2560, 1600);
         source.setSourceId(sourceId, false);
         source.start();
 
         track = factory().createVideoTrack("screen", source);
-        track.setContentHint(VideoContentHint.DETAIL);
+        // DETAIL/TEXT put libwebrtc in screen-share mode, which spends its budget on a sharp still
+        // picture and throttles the frame rate - the main reason control used to feel sluggish here.
+        // MOTION encodes as realtime video, which is what the Android agent already does.
+        track.setContentHint(VideoContentHint.MOTION);
         RTCRtpSender sender = pc.addTrack(track, List.of("desktop"));
         try {
             RTCRtpSendParameters p = sender.getParameters();
-            p.degradationPreference = RTCDegradationPreference.MAINTAIN_RESOLUTION;
+            // Remote control is judged on smoothness, so when the link or the CPU cannot keep up,
+            // scale the picture down rather than drop to a slideshow.
+            p.degradationPreference = RTCDegradationPreference.MAINTAIN_FRAMERATE;
             for (RTCRtpEncodingParameters e : p.encodings) {
-                e.maxBitrate = 8_000_000;
-                e.maxFramerate = 30.0;
+                e.maxBitrate = 16_000_000;
+                // Without a floor the bandwidth estimator starts low and takes seconds to ramp up,
+                // which is most of why the first moments of a session feel sluggish.
+                e.minBitrate = 3_000_000;
+                e.maxFramerate = 60.0;
+                e.networkPriority = RTCPriorityType.HIGH;
             }
             sender.setParameters(p);
         } catch (Exception e) {

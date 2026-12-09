@@ -357,6 +357,7 @@ class AgentService : Service() {
         private var released = false
         private var active = false
         private var lastSize = 0 to 0
+        private var lastFps = 0
 
         init {
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(this@AgentService).createInitializationOptions())
@@ -370,7 +371,8 @@ class AgentService : Service() {
             val source = factory.createVideoSource(true)
             capturer.initialize(SurfaceTextureHelper.create("capture", egl.eglBaseContext), this@AgentService, source.capturerObserver)
             lastSize = captureSize(6)
-            capturer.startCapture(lastSize.first, lastSize.second, 1)
+            lastFps = 1
+            capturer.startCapture(lastSize.first, lastSize.second, lastFps)
             track = factory.createVideoTrack("screen", source)
             // Follow rotation while a viewer is attached.
             main.postDelayed(object : Runnable {
@@ -383,8 +385,9 @@ class AgentService : Service() {
         }
 
         private fun apply(sz: Pair<Int, Int>, fps: Int) {
-            if (sz == lastSize) return
+            if (sz == lastSize && fps == lastFps) return
             lastSize = sz
+            lastFps = fps
             runCatching { capturer.changeCaptureFormat(sz.first, sz.second, fps) }
         }
 
@@ -451,11 +454,17 @@ class AgentService : Service() {
                 override fun onAddTrack(r: RtpReceiver, s: Array<out MediaStream>) {}
             })!!
             val sender = pc.addTrack(track, listOf("desktop"))
-            // Screen content needs bitrate for sharp text: allow up to 16 Mbps and prefer resolution over frame rate.
+            // Screen content needs bitrate for sharp text: allow up to 16 Mbps. Remote control is judged on
+            // smoothness, so when the link cannot carry that, scale the picture down and hold the frame rate.
             runCatching {
                 val p = sender.parameters
-                p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-                p.encodings.forEach { it.maxBitrateBps = 16_000_000; it.minBitrateBps = 3_000_000; it.maxFramerate = 60 }
+                p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                p.encodings.forEach {
+                    it.maxBitrateBps = 16_000_000
+                    it.minBitrateBps = 3_000_000
+                    it.maxFramerate = 60
+                    it.networkPriority = 3 // PRIORITY_HIGH: video before anything else on the connection
+                }
                 sender.parameters = p
             }
             listOf("input" to DataChannel.Init(), "mouse" to DataChannel.Init().apply { ordered = false; maxRetransmits = 0 }).forEach { (label, init) ->
