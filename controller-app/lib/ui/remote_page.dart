@@ -466,6 +466,14 @@ class _RemotePageState extends State<RemotePage> {
           if (mounted) toast(context, 'Microphone unavailable or blocked: $e');
           return;
         }
+        // Opening the mic switches Android to its in-call audio mode, which otherwise routes the
+        // other side's voice to the earpiece instead of the loudspeaker - near-silent unless held
+        // to your ear. Desktop/web have no such routing; the plugin call is a no-op there.
+        if (!kIsWeb) {
+          try {
+            await Helper.setSpeakerphoneOn(true);
+          } catch (_) {}
+        }
         await _audioSender!.replaceTrack(_micStream!.getAudioTracks().first);
         _send({'t': 'voice', 'on': true}, always: true);
         if (mounted) setState(() => _talking = true);
@@ -487,6 +495,11 @@ class _RemotePageState extends State<RemotePage> {
       await t.stop();
     }
     await stream?.dispose();
+    if (!kIsWeb) {
+      try {
+        await Helper.setSpeakerphoneOn(false);
+      } catch (_) {}
+    }
     if (notify) _send({'t': 'voice', 'on': false}, always: true);
     if (mounted) setState(() => _remoteVoice = 'off');
   }
