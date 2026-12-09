@@ -8,6 +8,7 @@ See **[plan.md](plan.md)** for the architecture, protocol, API and roadmap.
 ```
 server/          Core Server     Java 21 · Spring Boot · WebSocket hub · JWT/RBAC · audit · H2/PostgreSQL
 agent-windows/   Windows agent   Java 21 · WebRTC screen streaming · SendInput · registry scan · winget
+                 (also shipped inside the Windows console app as "Device mode")
 controller-app/  Console         Flutter: Web · Android · iOS · Windows · macOS · Linux
                  + Android agent (Kotlin, in the same app: "Device mode") · MediaProjection · WebRTC · AccessibilityService
 ai-service/      JARVIS          Python · FastAPI · Gemini function calling · approval gate · voice
@@ -60,6 +61,25 @@ For a silent rollout:
 # 4) JARVIS (optional)
 cd ai-service; $env:GEMINI_API_KEY="..."; $env:URDMS_SERVER="http://localhost:8080"; .\run-ai.cmd
 ```
+
+### Windows console app (one app for both roles)
+
+The Windows console can also be a managed device, like the Android app. The agent is a Java program
+(its WebRTC and Win32 parts are native), so it is **bundled inside the app folder** rather than compiled
+into the .exe, and **Device mode** pairs and runs it:
+
+```powershell
+cd agent-windows; .\build-dist.cmd      # agent jar + a private Java runtime -> agent-windows\dist
+cd ..\controller-app; flutter build windows --release
+```
+
+The build copies `dist\` into `build\windows\x64\runner\Release\agent\`. Ship that whole `Release`
+folder; the target PC needs no Java. In the app, **Device mode** (sign-in screen: *Use this PC as a
+managed device*, or the menu when signed in) pairs with a code from **Lab Monitor → Add device** and
+starts the agent. Skip `build-dist.cmd` and the app still builds, but Device mode says the agent is missing.
+
+A browser cannot be a managed device: a web page cannot inject input, list or kill processes, run
+winget or lock the workstation. The web console is a controller only.
 
 ### Android
 * **One app for both roles:** `cd controller-app; flutter build apk`. The **URDMS** app is the console, and its

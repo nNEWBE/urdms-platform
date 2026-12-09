@@ -2,9 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'api.dart';
+import 'windows_agent_stub.dart' if (dart.library.io) 'windows_agent.dart';
 
-/// Device mode: this phone as a managed device. Talks to the native agent (com.urdms.agent) bundled in
-/// the Android build. Its pairing and device token are separate from the operator login in [Api].
+/// Device mode: this device as a managed device as well as a console. On Android that is the Kotlin
+/// agent compiled into the same APK; on Windows it is the Java agent bundled in the app folder (see
+/// [WindowsAgent]). Its pairing and device token are separate from the operator login in [Api].
 class AgentStatus {
   final bool paired, touchControl, keepAccess, accessApproved;
   final String? server, lab, sharingWith;
@@ -58,13 +60,24 @@ class AgentBridge {
   static const _methods = MethodChannel('urdms/agent');
   static const _events = EventChannel('urdms/agent/status');
 
-  static bool get supported => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  /// Android: the agent is in this APK. Windows: it is bundled next to the .exe.
+  static bool get onAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  static Stream<AgentStatus> get status => _events.receiveBroadcastStream().map(AgentStatus.from);
+  /// A browser tab cannot be a managed device (no input injection, no process or app control, and
+  /// screen capture needs a picker every time), so Device mode is never offered on the web build.
+  static bool get onWindows => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+  static bool get supported => onAndroid || onWindows;
+
+  /// False when a Windows build was made without the agent dist, so Device mode can say so.
+  static bool get agentInstalled => !onWindows || WindowsAgent.I.installed;
+
+  static Stream<AgentStatus> get status =>
+      onWindows ? WindowsAgent.I.watch() : _events.receiveBroadcastStream().map(AgentStatus.from);
 
   /// Calls [onLink] for the link that launched the app and for every link that arrives later.
   static Future<void> listenForLinks(void Function(PairLink) onLink) async {
-    if (!supported) return;
+    if (!onAndroid) return;
     _methods.setMethodCallHandler((call) async {
       final l = call.method == 'link' ? PairLink.parse(call.arguments as String?) : null;
       if (l != null) onLink(l);
@@ -73,10 +86,11 @@ class AgentBridge {
     if (first != null) onLink(first);
   }
 
-  static Future<AgentStatus> pair(String server, String code) => _call('pair', {'server': server, 'code': code});
-  static Future<AgentStatus> start() => _call('start');
-  static Future<AgentStatus> stop() => _call('stop');
-  static Future<AgentStatus> unpair() => _call('unpair');
+  static Future<AgentStatus> pair(String server, String code) =>
+      onWindows ? WindowsAgent.I.pair(server, code) : _call('pair', {'server': server, 'code': code});
+  static Future<AgentStatus> start() => onWindows ? WindowsAgent.I.start() : _call('start');
+  static Future<AgentStatus> stop() => onWindows ? WindowsAgent.I.stop() : _call('stop');
+  static Future<AgentStatus> unpair() => onWindows ? WindowsAgent.I.unpair() : _call('unpair');
   static Future<AgentStatus> setKeepAccess(bool on) => _call('setKeepAccess', {'on': on});
   static Future<AgentStatus> revokeAccess() => _call('revokeAccess');
   static Future<void> openAccessibility() => _methods.invokeMethod('openAccessibility');

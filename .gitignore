@@ -2,6 +2,7 @@
 .tools/
 **/target/
 **/build/
+agent-windows/dist/
 **/.gradle/
 **/.dart_tool/
 controller-app/.flutter-plugins*

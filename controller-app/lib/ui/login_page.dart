@@ -130,7 +130,7 @@ class _LoginPageState extends State<LoginPage> {
                 AppButton('Sign in', busy: _busy, expand: true, onPressed: _busy ? null : _login),
                 if (AgentBridge.supported) ...[
                   const SizedBox(height: 12),
-                  AppButton('Use this phone as a managed device',
+                  AppButton('Use this ${AgentBridge.onWindows ? 'PC' : 'phone'} as a managed device',
                       icon: Icons.phonelink_setup_outlined,
                       variant: BtnVariant.ghost,
                       expand: true,

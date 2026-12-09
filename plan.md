@@ -32,8 +32,9 @@ click opens the live screen and takes control.
                   │ LAN: direct host candidates · Internet: STUN/TURN
    ┌──────────────┴───────────────┐      ┌──────────────────────────┐
    │ WINDOWS AGENT                │      │ ANDROID AGENT            │
-   │ (agent-windows/, Java 21)    │      │ (Kotlin, inside the      │
-   │                              │      │  controller-app APK)     │
+   │ (agent-windows/, Java 21;    │      │ (Kotlin, inside the      │
+   │  also bundled in the console │      │  controller-app APK)     │
+   │  app folder as "Device mode")│      │                          │
    │ webrtc-java desktop capture  │      │ MediaProjection + WebRTC │
    │ Robot/SendInput input        │      │ AccessibilityService     │
    │ OSHI stats · JNA registry    │      │ gestures                 │
@@ -165,8 +166,8 @@ See `README.md` for full commands. Short version:
 
 | Platform | Controller | Agent (controlled) |
 |---|---|---|
-| Web (Chrome/Edge/Firefox/Safari) | ✅ Flutter web, served by the server | — |
-| Windows | ✅ web console; native Flutter build needs Visual Studio "Desktop C++" workload | ✅ Java agent |
+| Web (Chrome/Edge/Firefox/Safari) | ✅ Flutter web, served by the server | ❌ a browser cannot inject input or manage processes |
+| Windows | ✅ web console; native Flutter build needs Visual Studio "Desktop C++" workload | ✅ Java agent, standalone or bundled in the console app ("Device mode") |
 | Android | ✅ Flutter APK | ✅ Kotlin agent (MediaProjection consent per session; Accessibility for touch) |
 | iOS | ✅ Flutter (build on macOS) | ❌ (Apple doesn't allow it; view-only via ReplayKit later) |
 | macOS / Linux | ✅ web / Flutter | Possible later (webrtc-java supports both) |
