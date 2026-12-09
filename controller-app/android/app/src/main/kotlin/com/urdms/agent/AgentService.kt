@@ -13,6 +13,12 @@ import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.YuvImage
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.projection.MediaProjection
@@ -26,6 +32,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -36,6 +43,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -578,6 +586,8 @@ class AgentService : Service() {
         private var active = false
         private var lastSize = 0 to 0
         private var lastFps = 0
+        private var thumbSink: VideoSink? = null
+        private var lastThumbAt = 0L
 
         init {
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(this@AgentService).createInitializationOptions())
@@ -630,12 +640,87 @@ class AgentService : Service() {
         fun setActive(on: Boolean) {
             if (released) return
             active = on
-            if (on) apply(captureSize(), 30) else apply(captureSize(6), 1)
+            if (on) {
+                apply(captureSize(), 30)
+                if (thumbSink == null) { thumbSink = VideoSink { onThumbFrame(it) }; track.addSink(thumbSink) }
+            } else {
+                apply(captureSize(6), 1)
+                thumbSink?.let { track.removeSink(it) }
+                thumbSink = null
+            }
+        }
+
+        /** Every few seconds while a viewer is actually watching, a small JPEG for the dashboard's live
+         *  preview - the same privacy boundary as the screen share itself: nothing is captured, let alone
+         *  sent, unless the device user has already approved an active viewing session. */
+        private fun onThumbFrame(frame: VideoFrame) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastThumbAt < 3000) return
+            lastThumbAt = now
+            val jpeg = runCatching { frameToJpeg(frame) }.getOrNull() ?: return
+            send(JSONObject().put("type", "thumbnail").put("jpeg", jpeg))
+        }
+
+        private fun frameToJpeg(frame: VideoFrame): String? {
+            val srcW = frame.buffer.width
+            val srcH = frame.buffer.height
+            if (srcW <= 0 || srcH <= 0) return null
+            val targetW = minOf(360, srcW)
+            val targetH = (srcH.toFloat() / srcW * targetW).toInt().coerceAtLeast(1)
+            val scaled = frame.buffer.cropAndScale(0, 0, srcW, srcH, targetW, targetH)
+            try {
+                val i420 = scaled.toI420() ?: return null
+                try {
+                    val w = i420.width
+                    val h = i420.height
+                    val ySize = w * h
+                    val nv21 = ByteArray(ySize + ySize / 2)
+                    var pos = 0
+                    val yPlane = i420.dataY
+                    val yStride = i420.strideY
+                    for (row in 0 until h) {
+                        yPlane.position(row * yStride)
+                        yPlane.get(nv21, pos, w)
+                        pos += w
+                    }
+                    val uPlane = i420.dataU
+                    val vPlane = i420.dataV
+                    val uStride = i420.strideU
+                    val vStride = i420.strideV
+                    val chromaW = (w + 1) / 2
+                    val chromaH = (h + 1) / 2
+                    for (row in 0 until chromaH) {
+                        for (col in 0 until chromaW) {
+                            nv21[pos++] = vPlane.get(row * vStride + col)
+                            nv21[pos++] = uPlane.get(row * uStride + col)
+                        }
+                    }
+                    val jpegOut = ByteArrayOutputStream()
+                    YuvImage(nv21, ImageFormat.NV21, w, h, null).compressToJpeg(Rect(0, 0, w, h), 55, jpegOut)
+                    var bytes = jpegOut.toByteArray()
+                    // The capture buffer ignores device rotation; fix it up like the on-screen preview does.
+                    if (frame.rotation != 0) {
+                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(frame.rotation.toFloat()) }, true)
+                        val rotatedOut = ByteArrayOutputStream()
+                        rotated.compress(Bitmap.CompressFormat.JPEG, 55, rotatedOut)
+                        bytes = rotatedOut.toByteArray()
+                        rotated.recycle(); bmp.recycle()
+                    }
+                    return Base64.encodeToString(bytes, Base64.NO_WRAP)
+                } finally {
+                    i420.release()
+                }
+            } finally {
+                scaled.release()
+            }
         }
 
         fun release() {
             if (released) return
             released = true
+            thumbSink?.let { runCatching { track.removeSink(it) } }
+            thumbSink = null
             runCatching { capturer.stopCapture() }
             runCatching { capturer.dispose() }
             runCatching { factory.dispose() }
