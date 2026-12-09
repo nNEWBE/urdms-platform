@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <!-- Device mode voice calls: only while the person at the phone has tapped "Allow mic" -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
@@ -61,6 +63,14 @@
             android:taskAffinity="com.urdms.agent.consent"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Device mode: voice-call consent (Allow mic / Keep my mic off) and the mic permission request. -->
+        <activity
+            android:name="com.urdms.agent.VoiceActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity="com.urdms.agent.consent"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Device mode: restart the agent after a reboot or an app update, if paired. -->
         <receiver android:name="com.urdms.agent.BootReceiver" android:exported="true">
             <intent-filter>
@@ -72,7 +82,7 @@
         <service
             android:name="com.urdms.agent.AgentService"
             android:exported="false"
-            android:foregroundServiceType="specialUse|mediaProjection">
+            android:foregroundServiceType="specialUse|mediaProjection|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the device connected to the organization's device-management server" />

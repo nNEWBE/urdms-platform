@@ -8,7 +8,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.projection.MediaProjection
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -28,20 +31,27 @@ import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.*
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
 /**
  * Foreground service: keeps the WebSocket to the URDMS server, sends heartbeats,
  * runs allow-listed commands and hosts WebRTC screen sessions (after user consent).
+ * Control sessions can carry a two-way voice call; the microphone opens only after the person
+ * at the device taps "Allow mic" (see [RtcSession.voice] and [VoiceActivity]).
  */
 class AgentService : Service() {
     companion object {
         const val ACTION_PROJECTION_RESULT = "com.urdms.agent.PROJECTION_RESULT"
         const val ACTION_REVOKE_CAPTURE = "com.urdms.agent.REVOKE_CAPTURE"
+        /** Turns this device's microphone off in the current voice call (extra "on" = false). */
+        const val ACTION_VOICE_MIC = "com.urdms.agent.VOICE_MIC"
         private const val TAG = "URDMS"
         private const val CH_AGENT = "agent"
         private const val CH_SESSION = "session"
         private const val NOTIF_ID = 1
+        private const val VOICE_NOTIF_ID = 2
 
         /** Live status for the in-app Device mode screen: stopped, connecting, connected, disconnected, rejected. */
         @Volatile var state = "stopped"; private set
@@ -50,6 +60,9 @@ class AgentService : Service() {
         /** A screen-capture approval is being kept between sessions. */
         @Volatile var accessApproved = false; private set
         @Volatile var onChange: (() -> Unit)? = null
+        /** The running service, so [VoiceActivity] can open the mic while it is on screen (Android only lets a
+         *  foreground service start using the microphone while the app is visible). */
+        @Volatile var instance: AgentService? = null; private set
     }
 
     private fun publish(newState: String = state) {
@@ -73,6 +86,7 @@ class AgentService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_AGENT, "Lab monitoring status", NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CH_SESSION, "Lab monitoring: remote session requests", NotificationManager.IMPORTANCE_HIGH))
@@ -86,12 +100,14 @@ class AgentService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PROJECTION_RESULT) onProjectionResult(intent)
+        if (intent?.action == ACTION_VOICE_MIC) session?.userMic(intent.getBooleanExtra("on", false))
         if (intent?.action == ACTION_REVOKE_CAPTURE) { session?.close(true); releaseHost(); startFg(if (connected) "Connected to ${Prefs.server(this)}" else "Disconnected", false); publish() }
         return START_STICKY
     }
 
     override fun onDestroy() {
         stopped = true
+        instance = null
         session?.close(true)
         releaseHost()
         ws?.close(1000, "stopped")
@@ -117,8 +133,27 @@ class AgentService : Service() {
         if (Build.VERSION.SDK_INT >= 29) {
             var type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
             if (projecting) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            startForeground(NOTIF_ID, n, type)
+            // While the device user has their mic on in a voice call; without this type Android 11+ records silence.
+            val mic = if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            if (micLive) type = type or mic
+            try {
+                startForeground(NOTIF_ID, n, type)
+            } catch (e: Exception) {
+                if (type and mic == 0) throw e
+                Log.w(TAG, "Microphone foreground service refused: ${e.message}")
+                startForeground(NOTIF_ID, n, type and mic.inv())
+            }
         } else startForeground(NOTIF_ID, n)
+    }
+
+    /** The device user's microphone is attached to a voice call right now. */
+    private var micLive = false
+
+    /** Status line of the persistent notification while a session is live. */
+    private fun sessionText(s: RtcSession): String = "Shared with ${s.viewer}" + when (s.voiceState) {
+        "mic_on" -> " · voice call, your mic is ON"
+        "asking", "listen_only" -> " · voice call, your mic is off"
+        else -> ""
     }
 
     // ------------------------------------------------------------ connection
@@ -329,6 +364,12 @@ class AgentService : Service() {
         publish()
     }
 
+    /** Called by [VoiceActivity] while it is on screen: the device user chose whether the viewer may hear them. */
+    fun userMic(on: Boolean) { session?.userMic(on) }
+
+    /** A voice call is waiting for, or has, the device user's answer. */
+    val voiceCallActive: Boolean get() = session?.voiceState.let { it == "asking" || it == "mic_on" || it == "listen_only" }
+
     private fun screenPx(): Pair<Int, Int> {
         val dm = android.util.DisplayMetrics()
         val d = getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)
@@ -352,6 +393,8 @@ class AgentService : Service() {
     inner class CaptureHost(projection: Intent) {
         val egl: EglBase = EglBase.create()
         val factory: PeerConnectionFactory
+        /** Speaker and microphone for voice calls. It records only while a mic track is attached to a sender. */
+        val adm: JavaAudioDeviceModule
         val capturer: ScreenCapturerAndroid
         val track: VideoTrack
         private var released = false
@@ -361,7 +404,22 @@ class AgentService : Service() {
 
         init {
             PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(this@AgentService).createInitializationOptions())
+            // The viewer's voice plays from this phone's speaker; without echo cancellation the mic would send it back.
+            adm = JavaAudioDeviceModule.builder(this@AgentService)
+                .setUseHardwareAcousticEchoCanceler(true)
+                .setUseHardwareNoiseSuppressor(true)
+                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                    override fun onWebRtcAudioRecordInitError(m: String?) { Log.w(TAG, "Mic init failed: $m") }
+                    override fun onWebRtcAudioRecordStartError(c: JavaAudioDeviceModule.AudioRecordStartErrorCode?, m: String?) { Log.w(TAG, "Mic start failed: $m") }
+                    override fun onWebRtcAudioRecordError(m: String?) { Log.w(TAG, "Mic error: $m") }
+                })
+                .setAudioRecordStateCallback(object : JavaAudioDeviceModule.AudioRecordStateCallback {
+                    override fun onWebRtcAudioRecordStart() { Log.i(TAG, "Microphone opened") }
+                    override fun onWebRtcAudioRecordStop() { Log.i(TAG, "Microphone closed") }
+                })
+                .createAudioDeviceModule()
             factory = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(adm)
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, true))
                 .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                 .createPeerConnectionFactory()
@@ -404,6 +462,7 @@ class AgentService : Service() {
             runCatching { capturer.stopCapture() }
             runCatching { capturer.dispose() }
             runCatching { factory.dispose() }
+            runCatching { adm.release() }
             runCatching { egl.release() }
         }
     }
@@ -420,6 +479,20 @@ class AgentService : Service() {
         private var closed = false
         private var remoteSet = false
         private val pendingIce = mutableListOf<IceCandidate>()
+        /** Reliable channel the viewer sends input and `voice` on; replies go back the same way. */
+        private var inputCh: DataChannel? = null
+
+        // Voice call (control sessions only). The audio channel is in the offer from the start so a call needs no
+        // renegotiation, but no microphone track is attached - so libwebrtc never opens the mic - until the person
+        // at this device allows it.
+        private var audio: RtpTransceiver? = null
+        private var micSource: AudioSource? = null
+        private var micTrack: AudioTrack? = null
+        private var voiceOn = false
+        private var micOn = false
+        /** off | asking | mic_on | listen_only | unavailable, as last sent to the viewer. */
+        var voiceState = "off"; private set
+        private var savedAudioMode: Int? = null
 
         init {
             val factory = host.factory
@@ -467,16 +540,26 @@ class AgentService : Service() {
                 }
                 sender.parameters = p
             }
+            if (control) {
+                audio = try {
+                    pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(
+                        RtpTransceiver.RtpTransceiverDirection.SEND_RECV, listOf("desktop"))) // same stream as the screen
+                } catch (e: Exception) { Log.w(TAG, "Voice channel unavailable: ${e.message}"); null }
+                // Silent until the viewer starts a call.
+                audio?.receiver?.track()?.setEnabled(false)
+            }
             listOf("input" to DataChannel.Init(), "mouse" to DataChannel.Init().apply { ordered = false; maxRetransmits = 0 }).forEach { (label, init) ->
                 val ch = pc.createDataChannel(label, init)
+                if (label == "input") inputCh = ch
                 ch.registerObserver(object : DataChannel.Observer {
                     override fun onBufferedAmountChange(p: Long) {}
                     override fun onStateChange() {}
                     override fun onMessage(b: DataChannel.Buffer) {
                         if (!control) return
                         val bytes = ByteArray(b.data.remaining()).also { b.data.get(it) }
-                        val msg = JSONObject(String(bytes))
-                        main.post { input(msg) }
+                        val msg = runCatching { JSONObject(String(bytes)) }.getOrNull() ?: return
+                        if (msg.optString("t") == "voice") main.post { voice(msg.optBoolean("on")) }
+                        else main.post { input(msg) }
                     }
                 })
             }
@@ -505,6 +588,145 @@ class AgentService : Service() {
                 "end" -> close(false)
             }
         }
+
+        /** Sends a message to the viewer on the reliable channel. */
+        private fun reply(o: JSONObject) {
+            val ch = inputCh ?: return
+            if (ch.state() != DataChannel.State.OPEN) return
+            ch.send(DataChannel.Buffer(ByteBuffer.wrap(o.toString().toByteArray()), false))
+        }
+
+        private fun voiceReply(state: String) {
+            voiceState = state
+            reply(JSONObject().put("t", "voice").put("state", state))
+            if (!closed) startFg(sessionText(this), true)
+        }
+
+        // ------------------------------------------------------------ voice call
+
+        /** The viewer started or ended a voice call. Their voice plays at once; this device's mic stays closed. */
+        fun voice(on: Boolean) {
+            if (closed) return
+            val a = audio
+            if (a == null) { voiceReply("unavailable"); return }
+            if (on == voiceOn) return
+            voiceOn = on
+            if (on) {
+                a.receiver.track()?.setEnabled(true)
+                routeToSpeaker(true)
+                voiceReply("asking")
+                showVoiceNotification()
+                Log.i(TAG, "session $id: voice call started by $viewer")
+            } else {
+                setMicLocked(false)
+                a.receiver.track()?.setEnabled(false)
+                routeToSpeaker(false)
+                cancelVoiceNotification()
+                voiceReply("off")
+                Log.i(TAG, "session $id: voice call ended")
+            }
+        }
+
+        /** The device user allowed or turned off their microphone ([VoiceActivity] or a notification action). */
+        fun userMic(on: Boolean) {
+            if (!voiceOn || closed) return
+            setMicLocked(on)
+            voiceReply(if (micOn) "mic_on" else "listen_only")
+            showVoiceNotification()
+        }
+
+        private fun setMicLocked(on: Boolean) {
+            val a = audio ?: return
+            if (on == micOn) return
+            if (on) {
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    Log.w(TAG, "session $id: microphone permission not granted, staying listen-only"); return
+                }
+                try {
+                    // Declare the microphone foreground-service type before anything records.
+                    micLive = true
+                    startFg(sessionText(this), true)
+                    val c = MediaConstraints().apply {
+                        mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                        mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                        mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                        mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+                    }
+                    val src = host.factory.createAudioSource(c).also { micSource = it }
+                    val t = host.factory.createAudioTrack("mic", src).also { micTrack = it }
+                    if (!a.sender.setTrack(t, false)) throw IllegalStateException("sender refused the mic track") // replaceTrack(micTrack)
+                    micOn = true
+                    Log.i(TAG, "session $id: microphone on (allowed on this device)")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Microphone on failed: ${e.message}")
+                    releaseMic(a)
+                }
+            } else {
+                releaseMic(a)
+                Log.i(TAG, "session $id: microphone off")
+            }
+        }
+
+        /** Detaching the track is what makes libwebrtc close the microphone. */
+        private fun releaseMic(a: RtpTransceiver) {
+            runCatching { a.sender.setTrack(null, false) } // replaceTrack(null)
+            micTrack?.let { runCatching { it.dispose() } }
+            micSource?.let { runCatching { it.dispose() } }
+            micTrack = null; micSource = null
+            micOn = false
+            // Drop the microphone foreground-service type (after close, sessionEnded() refreshes the notification).
+            if (micLive) { micLive = false; if (!closed) startFg(sessionText(this), true) }
+        }
+
+        /** Call audio: communication mode (so echo cancellation works) on the loudspeaker; restored afterwards. */
+        @Suppress("DEPRECATION") // isSpeakerphoneOn below API 31
+        private fun routeToSpeaker(on: Boolean) {
+            val am = getSystemService(AudioManager::class.java) ?: return
+            runCatching {
+                if (on) {
+                    if (savedAudioMode == null) savedAudioMode = am.mode
+                    am.mode = AudioManager.MODE_IN_COMMUNICATION
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                            ?.let { am.setCommunicationDevice(it) }
+                    } else {
+                        am.isSpeakerphoneOn = true
+                    }
+                } else {
+                    if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
+                    else { am.isSpeakerphoneOn = false }
+                    savedAudioMode?.let { am.mode = it }
+                    savedAudioMode = null
+                }
+            }
+        }
+
+        /** The consent prompt and, afterwards, the way to turn the mic on or off again. */
+        private fun showVoiceNotification() {
+            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            fun activity(code: Int, mode: String) = PendingIntent.getActivity(service, code,
+                Intent(service, VoiceActivity::class.java).putExtra("viewer", viewer).putExtra("mode", mode)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
+            val off = PendingIntent.getService(service, 22,
+                Intent(service, AgentService::class.java).setAction(ACTION_VOICE_MIC).putExtra("on", false), flags)
+            val b = Notification.Builder(service, CH_SESSION).setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setCategory(Notification.CATEGORY_CALL).setOngoing(true).setContentIntent(activity(20, "ask"))
+            when (voiceState) {
+                "mic_on" -> b.setContentTitle("Voice call with $viewer").setContentText("Your microphone is ON - they can hear you")
+                    .setOnlyAlertOnce(true)
+                    .addAction(Notification.Action.Builder(null, "Turn my mic off", off).build())
+                "listen_only" -> b.setContentTitle("Voice call with $viewer").setContentText("Your microphone is off - they cannot hear you")
+                    .setOnlyAlertOnce(true)
+                    .addAction(Notification.Action.Builder(null, "Turn my mic on", activity(21, "allow")).build())
+                else -> b.setContentTitle("$viewer started a voice call")
+                    .setContentText("You can hear them now. Let them hear you?")
+                    .addAction(Notification.Action.Builder(null, "Allow mic", activity(21, "allow")).build())
+                    .addAction(Notification.Action.Builder(null, "Keep my mic off", off).build())
+            }
+            getSystemService(NotificationManager::class.java).notify(VOICE_NOTIF_ID, b.build())
+        }
+
+        private fun cancelVoiceNotification() = getSystemService(NotificationManager::class.java).cancel(VOICE_NOTIF_ID)
 
         /** Maps normalized 0..1 coordinates to screen pixels; taps and swipes via the Accessibility service. */
         private fun input(m: JSONObject) {
@@ -538,6 +760,9 @@ class AgentService : Service() {
             if (closed) return
             closed = true
             if (notify) signal("end", JSONObject())
+            // The microphone never outlives the session.
+            audio?.let { releaseMic(it) }
+            if (voiceOn) { voiceOn = false; voiceState = "off"; routeToSpeaker(false); cancelVoiceNotification() }
             runCatching { pc.close() }
             Log.i(TAG, "session $id closed")
             onClosed()
