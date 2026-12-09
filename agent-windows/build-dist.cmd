@@ -19,6 +19,7 @@ call "%~dp0..\.tools\apache-maven-3.9.16\bin\mvn" -q -B package || exit /b 1
 if exist dist rmdir /s /q dist
 mkdir dist
 copy /y target\urdms-agent.jar dist\urdms-agent.jar >nul
+copy /y perf-probe.cmd dist\perf-probe.cmd >nul
 
 "%JAVA_HOME%\bin\jlink.exe" --no-header-files --no-man-pages --strip-debug --compress=zip-6 ^
   --add-modules java.base,java.desktop,java.logging,java.management,java.naming,java.net.http,java.sql,java.scripting,java.instrument,jdk.unsupported,jdk.crypto.ec,jdk.crypto.cryptoki,jdk.zipfs ^
