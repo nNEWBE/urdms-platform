@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../core/fullscreen.dart';
 import '../core/live.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -41,15 +42,36 @@ class _RemotePageState extends State<RemotePage> {
   bool _rightClickNext = false;
   String _lastText = '';
   DateTime _lastMove = DateTime.fromMillisecondsSinceEpoch(0);
+  Offset? _pendingMove;
+  Timer? _moveFlush;
   final Map<int, Offset> _touches = {};
   double _scrollAcc = 0;
   Timer? _statsTimer;
   String _stats = '';
+  Map<String, dynamic>? _agentStats;
+
+  // Full screen: toolbars hidden, picture edge to edge, a floating bar that tucks itself away.
+  bool _fullscreen = false;
+  bool _barVisible = true;
+  bool _barHover = false;
+  Timer? _barTimer;
+  VoidCallback? _unwatchFullscreen;
+
+  // Voice call. The Windows agent offers an audio channel in control sessions; [_audioSender]
+  // is set when it did. The PC user decides separately whether their microphone joins.
+  RTCRtpSender? _audioSender;
+  MediaStream? _micStream;
+  bool _talking = false;
+  bool _voiceBusy = false;
+  String _remoteVoice = 'off'; // asking | mic_on | listen_only | unavailable | off
 
   @override
   void initState() {
     super.initState();
     if (kIsWeb) BrowserContextMenu.disableContextMenu();
+    _unwatchFullscreen = watchOsFullscreenExit(() {
+      if (mounted && _fullscreen) setState(() => _fullscreen = false);
+    });
     _start();
   }
 
@@ -83,6 +105,7 @@ class _RemotePageState extends State<RemotePage> {
               await _pc!.addCandidate(c);
             }
             _pendingIce.clear();
+            await _prepareVoice('${m['sdp']}');
             final answer = await _pc!.createAnswer({});
             await _pc!.setLocalDescription(answer);
             _signal('answer', {'sdp': answer.sdp});
@@ -119,7 +142,10 @@ class _RemotePageState extends State<RemotePage> {
       });
     };
     _pc!.onTrack = (e) {
-      if (e.track.kind == 'video') {
+      // The screen and the voice-call audio share one stream. Native platforms play remote
+      // audio by themselves; the web renderer only plays the audio tracks present when the
+      // stream is assigned, so assign again once the audio track has arrived.
+      if (e.track.kind == 'video' || (kIsWeb && e.track.kind == 'audio')) {
         if (e.streams.isNotEmpty) {
           _renderer.srcObject = e.streams.first;
         }
@@ -159,6 +185,15 @@ class _RemotePageState extends State<RemotePage> {
       final m = jsonDecode(msg.text) as Map<String, dynamic>;
       if (m['t'] == 'clip' && _control) {
         Clipboard.setData(ClipboardData(text: m['s'] ?? ''));
+      } else if (m['t'] == 'stats') {
+        _agentStats = m; // shown in the status line on the next stats tick
+      } else if (m['t'] == 'voice') {
+        final state = '${m['state']}';
+        if (mounted) setState(() => _remoteVoice = state);
+        if (state == 'unavailable' && _talking) {
+          _stopVoice(notify: false);
+          if (mounted) toast(context, 'This PC has no speakers or microphone for a voice call');
+        }
       }
     } catch (_) {}
   }
@@ -167,6 +202,8 @@ class _RemotePageState extends State<RemotePage> {
     _statsTimer?.cancel();
     int lastBytes = 0;
     int lastFrames = 0;
+    double lastBufferSec = 0;
+    double lastEmitted = 0;
     _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       final pc = _pc;
       if (pc == null) return;
@@ -176,15 +213,39 @@ class _RemotePageState extends State<RemotePage> {
           if (r.type == 'inbound-rtp' && r.values['kind'] == 'video') {
             final bytes = (r.values['bytesReceived'] ?? 0) as num;
             final frames = (r.values['framesDecoded'] ?? 0) as num;
+            final bufferSec = ((r.values['jitterBufferDelay'] ?? 0) as num).toDouble();
+            final emitted = ((r.values['jitterBufferEmittedCount'] ?? 0) as num).toDouble();
             final kbps = ((bytes.toInt() - lastBytes) * 8 / 2000).round();
             final fps = ((frames.toInt() - lastFrames) / 2).round();
+            // How long frames waited in this viewer's jitter buffer: the agent caps it via the
+            // playout-delay header, so this should stay in single-digit to low-double-digit ms.
+            final bufferMs = emitted > lastEmitted ? ((bufferSec - lastBufferSec) * 1000 / (emitted - lastEmitted)).round() : 0;
             lastBytes = bytes.toInt();
             lastFrames = frames.toInt();
-            if (mounted) setState(() => _stats = '${_renderer.videoWidth}×${_renderer.videoHeight} · $fps fps · $kbps kbps');
+            lastBufferSec = bufferSec;
+            lastEmitted = emitted;
+            if (mounted) setState(() => _stats = _statsLine(fps, kbps, bufferMs));
           }
         }
       } catch (_) {}
     });
+  }
+
+  /// e.g. "1920×1080 · 58 fps · H264 GPU · 6 ms buffer · 9400 kbps". The codec and the limit come
+  /// from the Windows agent's own stats; other agents just leave them out.
+  String _statsLine(int fps, int kbps, int bufferMs) {
+    final a = _agentStats;
+    final parts = <String>['${_renderer.videoWidth}×${_renderer.videoHeight}', '$fps fps'];
+    if (a != null) {
+      final enc = '${a['encoder'] ?? ''}'.toLowerCase();
+      final gpu = ['mediafoundation', 'nvenc', 'videotoolbox', 'vaapi', 'hardware'].any(enc.contains);
+      parts.add('${a['codec'] ?? '?'}${gpu ? ' GPU' : ''}');
+    }
+    parts.add('$bufferMs ms buffer');
+    parts.add('$kbps kbps');
+    final limit = a?['limit'];
+    if (limit == 'cpu' || limit == 'bandwidth') parts.add('limited by $limit');
+    return parts.join(' · ');
   }
 
   void _signal(String kind, Map<String, dynamic> extra) {
@@ -197,8 +258,9 @@ class _RemotePageState extends State<RemotePage> {
 
   // ---------------------------------------------------------------- input
 
-  void _send(Map<String, dynamic> m, {bool lossy = false}) {
-    if (!_control) return;
+  /// [always] sends even in view-only mode (voice calls are not remote input).
+  void _send(Map<String, dynamic> m, {bool lossy = false, bool always = false}) {
+    if (!_control && !always) return;
     final ch = lossy && _mouse?.state == RTCDataChannelState.RTCDataChannelOpen ? _mouse : _input;
     if (ch?.state == RTCDataChannelState.RTCDataChannelOpen) {
       ch!.send(RTCDataChannelMessage(jsonEncode(m)));
@@ -241,6 +303,7 @@ class _RemotePageState extends State<RemotePage> {
         return;
       }
     }
+    _dropPendingMove(); // the press carries its own position
     var b = e.kind == PointerDeviceKind.touch ? 0 : _button(e.buttons);
     if (_rightClickNext) {
       b = 2;
@@ -251,6 +314,7 @@ class _RemotePageState extends State<RemotePage> {
   }
 
   void _onMove(PointerEvent e, Size box) {
+    if (_fullscreen && e.kind == PointerDeviceKind.mouse && e.localPosition.dy < 6) _showBar();
     if (e.kind == PointerDeviceKind.touch && _touches.length >= 2) {
       final prev = _touches[e.pointer];
       _touches[e.pointer] = e.localPosition;
@@ -263,11 +327,39 @@ class _RemotePageState extends State<RemotePage> {
       return;
     }
     if (e.kind == PointerDeviceKind.touch) _touches[e.pointer] = e.localPosition;
-    final now = DateTime.now();
-    if (now.difference(_lastMove).inMilliseconds < 12) return; // ~80 Hz max
-    _lastMove = now;
     final p = _norm(e.localPosition, box);
-    if (p != null) _send({'t': 'move', 'x': p.dx, 'y': p.dy}, lossy: true);
+    if (p != null) _queueMove(p);
+  }
+
+  /// Mouse moves are sent at most every 8 ms (~120 Hz), but the latest position is never
+  /// dropped: if a move arrives inside the window it is sent when the window ends. Plain dropping
+  /// left the remote cursor short of where a quick flick stopped.
+  static const _moveIntervalMs = 8;
+
+  void _queueMove(Offset p) {
+    _pendingMove = p;
+    if (_moveFlush != null) return; // already scheduled; it will send the newest position
+    final since = DateTime.now().difference(_lastMove).inMilliseconds;
+    if (since >= _moveIntervalMs) {
+      _flushMove();
+    } else {
+      _moveFlush = Timer(Duration(milliseconds: _moveIntervalMs - since), _flushMove);
+    }
+  }
+
+  void _flushMove() {
+    _moveFlush = null;
+    final p = _pendingMove;
+    _pendingMove = null;
+    if (p == null) return;
+    _lastMove = DateTime.now();
+    _send({'t': 'move', 'x': p.dx, 'y': p.dy}, lossy: true);
+  }
+
+  void _dropPendingMove() {
+    _moveFlush?.cancel();
+    _moveFlush = null;
+    _pendingMove = null;
   }
 
   void _onUp(PointerEvent e, Size box) {
@@ -275,6 +367,7 @@ class _RemotePageState extends State<RemotePage> {
     final b = _downButton.remove(e.pointer);
     if (b == null) return;
     final p = _norm(e.localPosition, box);
+    if (p != null) _dropPendingMove(); // the release carries its own position
     _send({'t': 'up', 'b': b, if (p != null) 'x': p.dx, if (p != null) 'y': p.dy});
   }
 
@@ -284,7 +377,27 @@ class _RemotePageState extends State<RemotePage> {
     }
   }
 
+  /// Precision touchpads on Windows/macOS desktop builds report two-finger scrolling as a pan
+  /// gesture, not as scroll events, so without this the touchpad could not scroll at all.
+  /// Small steps; the agent turns them into smooth sub-notch wheel input.
+  void _onPanZoom(PointerPanZoomUpdateEvent e) {
+    final d = e.localPanDelta;
+    if (d == Offset.zero) return;
+    _send({'t': 'wheel', 'dx': -d.dx, 'dy': -d.dy});
+  }
+
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    // F11 is ours (full screen), never the remote PC's.
+    if (e.logicalKey == LogicalKeyboardKey.f11) {
+      if (e is KeyDownEvent) _setFullscreen(!_fullscreen);
+      return KeyEventResult.handled;
+    }
+    // In view-only mode keys are not forwarded, so Esc can leave full screen. While
+    // controlling, Esc belongs to the remote PC like any other key.
+    if (_fullscreen && !_control && e.logicalKey == LogicalKeyboardKey.escape && e is KeyDownEvent) {
+      _setFullscreen(false);
+      return KeyEventResult.handled;
+    }
     if (!_control || !_connected) return KeyEventResult.ignored;
     final hid = e.physicalKey.usbHidUsage;
     if (e is KeyDownEvent || e is KeyRepeatEvent) {
@@ -321,10 +434,175 @@ class _RemotePageState extends State<RemotePage> {
     }
   }
 
+  // ---------------------------------------------------------------- voice call
+
+  /// The agent's offer carries an audio channel when the PC can do voice. Answer it
+  /// send-and-receive, so starting a call later only attaches a microphone - no renegotiation.
+  Future<void> _prepareVoice(String offerSdp) async {
+    if (!widget.control || !offerSdp.contains('m=audio')) return;
+    try {
+      for (final t in await _pc!.getTransceivers()) {
+        if (t.receiver.track?.kind == 'audio') {
+          await t.setDirection(TransceiverDirection.SendRecv);
+          _audioSender = t.sender;
+        }
+      }
+    } catch (_) {
+      _audioSender = null;
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleVoice() async {
+    if (_voiceBusy || _audioSender == null) return;
+    _voiceBusy = true;
+    try {
+      if (_talking) {
+        await _stopVoice();
+      } else {
+        try {
+          _micStream = await navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
+        } catch (e) {
+          if (mounted) toast(context, 'Microphone unavailable or blocked: $e');
+          return;
+        }
+        await _audioSender!.replaceTrack(_micStream!.getAudioTracks().first);
+        _send({'t': 'voice', 'on': true}, always: true);
+        if (mounted) setState(() => _talking = true);
+      }
+    } finally {
+      _voiceBusy = false;
+    }
+  }
+
+  /// Detaches and releases this device's microphone; [notify] ends the call on the PC too.
+  Future<void> _stopVoice({bool notify = true}) async {
+    final stream = _micStream;
+    _micStream = null;
+    _talking = false;
+    try {
+      await _audioSender?.replaceTrack(null);
+    } catch (_) {}
+    for (final t in stream?.getTracks() ?? const <MediaStreamTrack>[]) {
+      await t.stop();
+    }
+    await stream?.dispose();
+    if (notify) _send({'t': 'voice', 'on': false}, always: true);
+    if (mounted) setState(() => _remoteVoice = 'off');
+  }
+
+  /// What the person at the PC chose, in words.
+  String get _voiceLabel => switch (_remoteVoice) {
+        'asking' => 'Calling… waiting for the PC user',
+        'mic_on' => 'Voice call · both ways',
+        'listen_only' => 'Voice call · they hear you, their mic is off',
+        'unavailable' => 'No audio on this PC',
+        _ => 'Voice call · connecting',
+      };
+
+  Widget _talkButton({double size = 22}) {
+    final p = context.pal;
+    return IconButton(
+      tooltip: _talking ? 'End voice call (${_voiceLabel.toLowerCase()})' : 'Start a voice call with the PC user',
+      isSelected: _talking,
+      onPressed: _toggleVoice,
+      style: IconButton.styleFrom(
+        foregroundColor: Colors.white,
+        backgroundColor: _talking ? p.success.withValues(alpha: 0.35) : null,
+      ),
+      icon: Icon(_talking ? Icons.mic_rounded : Icons.mic_none_rounded, size: size),
+    );
+  }
+
+  // ---------------------------------------------------------------- full screen
+
+  Future<void> _setFullscreen(bool on) async {
+    if (on == _fullscreen) return;
+    setState(() {
+      _fullscreen = on;
+      _barVisible = true;
+    });
+    _scheduleBarHide();
+    await setOsFullscreen(on);
+    _focus.requestFocus();
+  }
+
+  void _showBar() {
+    if (!_barVisible && mounted) setState(() => _barVisible = true);
+    _scheduleBarHide();
+  }
+
+  void _scheduleBarHide() {
+    _barTimer?.cancel();
+    if (!_fullscreen) return;
+    _barTimer = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted && _fullscreen && !_barHover) setState(() => _barVisible = false);
+    });
+  }
+
+  /// The floating bar in full screen. It tucks away after a moment; moving the pointer to the
+  /// top edge, or tapping the small handle there, brings it back.
+  Widget _fullscreenBar({required bool mobile, required Color statusColor}) {
+    final p = context.pal;
+    Widget btn(IconData icon, String tip, VoidCallback onTap, {bool on = false, Color? bg}) => IconButton(
+          tooltip: tip,
+          isSelected: on,
+          onPressed: onTap,
+          style: IconButton.styleFrom(
+            foregroundColor: Colors.white,
+            backgroundColor: bg ?? (on ? p.info.withValues(alpha: 0.35) : null),
+            minimumSize: const Size(40, 40),
+          ),
+          icon: Icon(icon, size: 20),
+        );
+    final status = _talking ? _voiceLabel : (_stats.isNotEmpty && _connected ? _stats : _state);
+    return MouseRegion(
+      onEnter: (_) {
+        _barHover = true;
+        _showBar();
+      },
+      onExit: (_) {
+        _barHover = false;
+        _scheduleBarHide();
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xE6111622),
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: const Color(0xFF2A3350)),
+          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 16, offset: Offset(0, 4))],
+        ),
+        child: Theme(
+          data: Theme.of(context).copyWith(iconTheme: const IconThemeData(color: Colors.white)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: PulseDot(color: statusColor, size: 7, pulse: !_ended)),
+            if (!mobile)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 320),
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Text(status, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.75))),
+                ),
+              ),
+            if (_audioSender != null) _talkButton(size: 20),
+            if (_control && mobile) btn(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded, 'Keyboard', () => setState(() => _showKeyboard = !_showKeyboard), on: _showKeyboard),
+            if (_control) _specialKeys(),
+            btn(Icons.fullscreen_exit_rounded, kIsWeb ? 'Exit full screen (F11 or Esc)' : 'Exit full screen (F11)', () => _setFullscreen(false)),
+            btn(Icons.call_end_rounded, 'End session', () => Navigator.pop(context), bg: p.danger),
+          ]),
+        ),
+      ),
+    );
+  }
+
   // ---------------------------------------------------------------- lifecycle
 
   void _cleanup({bool notify = true}) {
     _statsTimer?.cancel();
+    _barTimer?.cancel();
+    _dropPendingMove();
+    if (_talking || _micStream != null) _stopVoice(notify: false);
     if (notify && _sessionId != null && !_ended) _signal('end', {});
     try {
       _input?.close();
@@ -338,6 +616,8 @@ class _RemotePageState extends State<RemotePage> {
   void dispose() {
     _sub?.cancel();
     _cleanup();
+    _unwatchFullscreen?.call();
+    if (_fullscreen) setOsFullscreen(false); // leaving the page must never strand the app in full screen
     _renderer.srcObject = null;
     _renderer.dispose();
     _focus.dispose();
@@ -356,7 +636,7 @@ class _RemotePageState extends State<RemotePage> {
     const barBg = Color(0xFF0A0D14);
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
+      appBar: _fullscreen ? null : AppBar(
         backgroundColor: barBg,
         foregroundColor: Colors.white,
         iconTheme: const IconThemeData(color: Colors.white),
@@ -369,7 +649,10 @@ class _RemotePageState extends State<RemotePage> {
               child: AnimatedSwitcher(
                 duration: kMed,
                 child: Text(
-                  _stats.isNotEmpty && _connected ? '$_state · $_stats' : _state,
+                  [
+                    _stats.isNotEmpty && _connected ? '$_state · $_stats' : _state,
+                    if (_talking) _voiceLabel,
+                  ].join(' · '),
                   key: ValueKey(_state),
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.7), fontWeight: FontWeight.w500),
@@ -396,6 +679,12 @@ class _RemotePageState extends State<RemotePage> {
             ),
             _specialKeys(),
           ],
+          if (_audioSender != null) _talkButton(),
+          IconButton(
+            tooltip: 'Full screen (F11)',
+            icon: const Icon(Icons.fullscreen_rounded),
+            onPressed: () => _setFullscreen(true),
+          ),
           Padding(
             padding: const EdgeInsets.only(left: 4, right: 10),
             child: FilledButton.icon(
@@ -426,6 +715,7 @@ class _RemotePageState extends State<RemotePage> {
                     onPointerUp: (e) => _onUp(e, box),
                     onPointerCancel: (e) => _onUp(e, box),
                     onPointerSignal: _onSignalEvent,
+                    onPointerPanZoomUpdate: _onPanZoom,
                     child: Stack(fit: StackFit.expand, children: [
                       RTCVideoView(_renderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain),
                       IgnorePointer(
@@ -441,8 +731,62 @@ class _RemotePageState extends State<RemotePage> {
             }),
           ),
           if (_control && _showKeyboard && !mobile) _keyboardBar(),
-          if (_control && mobile) _mobileDock(),
+          // In full screen the phone dock only comes back while typing.
+          if (_control && mobile && (!_fullscreen || _showKeyboard)) _mobileDock(),
         ]),
+        if (_fullscreen)
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: Center(
+                child: IgnorePointer(
+                  ignoring: !_barVisible,
+                  child: AnimatedSlide(
+                    offset: _barVisible ? Offset.zero : const Offset(0, -1.5),
+                    duration: kMed,
+                    curve: kEase,
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: _fullscreenBar(mobile: mobile, statusColor: statusColor),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (_fullscreen && !_barVisible)
+          // Small handle at the top edge: tap (touch) or hover (mouse) to bring the bar back.
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: Center(
+                child: MouseRegion(
+                  onEnter: (_) => _showBar(),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: _showBar,
+                    child: SizedBox(
+                      width: 88,
+                      height: 22,
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: Container(
+                          margin: const EdgeInsets.only(top: 6),
+                          width: 48,
+                          height: 5,
+                          decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.45), borderRadius: BorderRadius.circular(3)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
       ]),
     );
   }

@@ -1,39 +1,148 @@
 # Remote control performance: how AnyDesk and TeamViewer do it, and how close URDMS can get
 
-Written 2026-12-09. Audience: the project owner. Nothing here has been measured on your
-hardware — where I say "measured", it is someone else's measurement, and I say whose.
+Written 2026-12-09. Audience: the project owner.
+
+Sections 1–4 are research about AnyDesk and TeamViewer; numbers there are other people's
+measurements or vendor claims, and say which. **Section 0 is measured on a real PC** with the
+probe that now ships with the agent (`agent-windows/perf-probe.cmd`), and it corrected two of
+my research-based predictions — noted where they appear.
 
 ---
 
-## 0. The verdict, up front
+## 0. Measured results, and what changed
 
-**Can URDMS feel as fast as AnyDesk? Not quite — but you can get much closer than you are
-now, and most of the gap is reachable inside the current Java agent.** The honest split:
+### The test
 
-| Target | Reachable where? |
-|---|---|
-| Smooth 60 fps at **1280×720**, input lag in the ~60–100 ms range on LAN | Current Java agent, with tuning |
-| Smooth 60 fps at **1920×1080**, similar lag | Current Java agent, **if** you switch on hardware H.264 (see §6.1) |
-| 60 fps at **2560×1600** | Not with software VP8/H.264. Plausible with hardware H.264, but only if screen capture stops being the bottleneck — and that part you cannot fix from Java |
-| AnyDesk-class *feel* (sub-30 ms input-to-photon, 60 fps at native resolution, 1–3% CPU) | **Needs the Rust agent** from `plan.md` §9. Be straight with yourself about this one |
+`perf-probe.cmd` streams the desktop from the agent's real pipeline to a second libwebrtc peer
+in the same process (the same engine as Chrome and `flutter_webrtc`), while a window scrolls
+text and moves a block at 60 Hz. It reports capture rate, the encoder actually used, encode
+time, the viewer's jitter-buffer delay, decode time and the worst stall.
 
-**The single biggest limiter is not the codec — it is almost certainly screen capture.**
-libwebrtc's desktop capturer defaults to GDI `BitBlt`, which copies the whole framebuffer
-through the CPU. Independent benchmarks put GDI at ~15 ms for a 1080p-ish grab and
-**~50–100 ms for a ~7 megapixel multi-monitor desktop**, versus **~3–5 ms** for DXGI Desktop
-Duplication at 1–3% CPU ([benchmarks](https://sudarsan.net.in/blog/directx-dxgi-screen-capture-vs-virtual-display-drivers-benchmarks)).
-Your `setMaxFrameSize(2560, 1600)` is 4.1 megapixels. If capture alone costs 30–60 ms per
-frame, no encoder setting on earth gets you to 16.7 ms frames. Everything else in this
-document is secondary to that number.
+Test PC: AMD Ryzen 7 5700U laptop, integrated Radeon graphics, 1920×1080 at 60 Hz — roughly a
+lab PC with integrated graphics. Loopback means no network, so these are pipeline numbers; the
+LAN adds about 1 ms. The decoder runs on the same CPU, so the CPU figures include the viewer.
 
-The second biggest limiter is the viewer's jitter buffer, which is worth **100–150 ms** of
-pure, invisible delay and which `flutter_webrtc` currently gives you **no way to turn down**
-(§5.3). That one is a latency problem, not a frame-rate problem, and latency is what "feels
-slow".
+### Before vs after (1080p-capable desktop, 60 Hz moving content)
 
-**Before changing anything else, measure.** §7 says exactly which numbers to pull. Right now
-neither you nor I know whether your sluggishness is capture, encode, bandwidth ramp-up, or
-jitter buffer, and the four have completely different fixes.
+| | Before | After |
+|---|---|---|
+| Streamed resolution | **720p** (scaled down while bandwidth ramped up) | **1080p from the first second** |
+| Frames per second sent | 50 | **42–48** (median of 3 runs: 46) |
+| Codec / encoder | VP8 software (libvpx) | **H.264 on the GPU** (Media Foundation, AMD) |
+| Viewer jitter buffer | 14–27 ms; **121 ms** with H.264 and no fix | **0.7–0.8 ms** |
+| Receive → decoded frame | 23–38 ms; **128 ms** with H.264 and no fix | **7 ms** |
+| Worst stall in 10 s | 50–75 ms | 36–46 ms |
+| CPU (sender + viewer together) | 3.0–3.2 cores | **2.4–2.5 cores** |
+
+In plain words: **2.25× the pixels, about a third of the delay, less CPU**, and slightly fewer
+frames per second than the 720p stream had.
+
+### What was changed, and what each one measured as
+
+1. **Sender-side playout delay** — the agent stamps every frame "display me within 0–40 ms" via
+   the `playout-delay` RTP header extension (forced with libwebrtc's
+   `WebRTC-ForceSendPlayoutDelay` field trial, which `webrtc-java` 1.0.2 exposes). Measured:
+   jitter buffer **121 ms → 15 ms** on the first try, **0.7 ms** once the start bitrate was
+   fixed too. This is the biggest *feel* improvement, and it works for every viewer — web,
+   Windows, Android — without touching `flutter_webrtc`, which has no API for it.
+2. **GPU encoding** — `HardwareVideoEncoderFactory`, already in `webrtc-java` 1.0.2. H.264 is
+   offered first when the GPU encodes it; VP8 stays in the list so any viewer still connects.
+   Measured at 1080p over 3 runs each: hardware **45–48 fps, 7 ms, 2.5 cores** vs software VP8
+   **41–43 fps, 19–20 ms, 5 cores**. On by default; `-Durdms.video.hardware=false` turns it off.
+3. **Start bitrate 10 Mbps** — the bandwidth estimate used to climb from the 3 Mbps floor and
+   took ~15 s to reach sharp 1080p, scaling the picture to 720p meanwhile. Now full quality from
+   the start; on a slow link the estimator backs off within a second.
+4. **Capture polled at 120 Hz, sent at 60** — polling exactly at the display rate missed about
+   one refresh in six (49 of 60 fps captured); polling twice as often caught 53–56 of 60.
+5. **Resolution capped at 1920×1200** (was 2560×1600) — fits 16:9 and 16:10 screens.
+6. **1 ms Windows timer** during sessions (`timeBeginPeriod`). Measured effect on capture was
+   within noise on this PC; kept because it is free and helps on machines where the default
+   15.6 ms timer tick is in force.
+7. **Input**: the viewer no longer drops the last mouse position (a quick flick used to stop
+   short), sends moves at up to ~120 Hz instead of 80, and desktop touchpads scroll — they
+   arrive as pan gestures, which the page ignored. The agent turns small scroll steps into smooth
+   sub-notch wheel input instead of a full notch per event.
+8. **Live stats** — the agent logs, and sends to the viewer, what limits the stream; the
+   viewer's status line now reads like `1920×1080 · 46 fps · H264 GPU · 1 ms buffer · 6400 kbps`.
+
+### Two predictions the measurements overturned
+
+- **Capture is not GDI.** I predicted libwebrtc's GDI default; `perf-probe --capturer` shows
+  `webrtc-java` creates `ScreenCapturerWinDirectx` — DXGI Desktop Duplication, with GDI only as
+  a fallback. Capture is not the disaster §1 and §5 below assumed.
+- **Hardware H.264 is not automatically better.** At 720p, AMD's encoder lost to software VP8
+  (43 vs 49 fps). It wins at 1080p, which is the default, so it stays on — but it is a
+  per-GPU question, and the probe is how you answer it for a lab PC.
+
+### So, is it faster than AnyDesk or TeamViewer?
+
+Honestly: **not provably, and not at 60 fps yet.**
+
+- **Latency** — the pipeline after capture is now ~7 ms + ~15 ms encode on this PC. That is in
+  the band published measurements put AnyDesk and TeamViewer in on a LAN (20–60 ms, §3), but
+  nobody, including me, has measured URDMS input-to-photon on two real machines yet. Do the
+  photo test in §7 before claiming a win.
+- **Frame rate** — 42–48 fps at 1080p, not 60. The ceiling is now **capture**: in every run the
+  sent rate equals the captured rate, and capture alone tops out at 53–56 fps here. libwebrtc's
+  DXGI capturer copies every frame from the GPU to system memory and converts it on the CPU;
+  that is the remaining cost, and `webrtc-java` gives no way around it.
+- **What would get to a steady 60**: capture that keeps frames on the GPU and hands them to
+  the encoder directly. That is the Rust agent in `plan.md` §9 (or a custom native capturer
+  fed into a `CustomVideoSource`). It is the honest remaining gap.
+
+### Re-run it yourself
+
+```powershell
+cd agent-windows; .\perf-probe.cmd --legacy; .\perf-probe.cmd
+```
+
+On a lab PC with the console app installed, `perf-probe.cmd` is in the `agent` folder. Compare
+`--hw=true` with `--hw=false` there: GPUs differ (an Intel or NVIDIA lab PC may do better or
+worse than this AMD laptop).
+
+### Full screen and voice calls
+
+**Full screen.** The remote-control page has a full-screen button in its toolbar. **F11** also
+toggles it and is never sent to the remote PC. In full screen the toolbars hide, and the remote
+screen fills the display. A slim bar slides down when the pointer touches the top edge, or after
+a tap on the handle on touch screens. It holds: status, talk, keyboard (mobile), special keys,
+exit full screen, and end session. It hides again after 2.5 s. **Esc** leaves full screen only
+in view-only mode; while controlling, Esc goes to the remote PC.
+
+| Viewer | What "full screen" does |
+| --- | --- |
+| Web | Browser Fullscreen API. The browser's own Esc exit is detected and the toolbars come back |
+| Windows | Borderless window covering the monitor (runner channel `urdms/window`) |
+| macOS | Native full screen (`toggleFullScreen`), same channel. **Not compiled or tested here** |
+| Android / iOS | Sticky immersive mode: system bars hidden, edge swipe shows them briefly |
+| Linux | In-app only: the toolbars hide, the window stays as it is |
+
+**Voice.** The talk button (mic icon) starts a two-way call over the same WebRTC connection: an
+Opus audio track in each direction. Nothing new to install, and nothing goes through the server.
+
+1. The viewer's microphone opens (the OS asks for permission the first time), and the PC's
+   user hears the viewer through the PC's speakers straight away.
+2. The PC shows a small always-on-top window: *"<viewer> started a voice call … Let them hear
+   you?"* with **Allow microphone** / **Keep my mic off**. Closing it means no.
+3. **The PC's microphone stays closed until its user clicks Allow.** They can turn it off and on
+   again from the same window at any time. The banner on the PC also says "voice call (your mic
+   is ON / off)". The viewer's status line shows which, too.
+4. Ending the call (or the session) closes both microphones.
+
+This was measured with `perf-probe.cmd --voice`, on real devices, in three phases. Before the
+mic was attached, the received peak was 0 and no capture was running. With it attached, the peak
+was 148–426 and Windows reported the PC's mic in use. After detaching, the peak was 0 again.
+In every phase, the PC's speakers played the viewer's audio at 48 kHz. Echo cancellation,
+noise suppression and auto-gain are on for the PC's mic.
+
+Limits:
+- **PCs without speakers** (or the agent started with `-Durdms.voice=false`) offer no audio
+  channel, so the viewer shows no talk button for them. View-only sessions have no voice either.
+- **The Android device agent has no voice yet.** Its offer carries no audio, so the viewer hides
+  the talk button for Android devices.
+- macOS and iOS viewers ask for the microphone with the new `NSMicrophoneUsageDescription`.
+  The macOS sandbox also gained `network.client`, which it had been missing: without it the
+  macOS viewer could not connect at all.
 
 ---
 
@@ -100,9 +209,11 @@ comment that the default capturer with no options enabled is GDI — it logs
 `setSourceId` and `setUseSystemPicker` — and **nothing for choosing the Windows capture
 backend** ([docs](https://jrtc.dev/guide/video/desktop-capture)).
 
-**So: I believe your agent is capturing via GDI, but I have not verified it** — I could not
-read the webrtc-java JNI source to see whether it flips that flag internally. This is the most
-important single fact to confirm, and §7 says how.
+> **Measured — this prediction was wrong.** `perf-probe.cmd --capturer` shows `webrtc-java`
+> does enable DirectX internally: libwebrtc logs `creates DesktopCapturer of type
+> ScreenCapturerWinDirectx`, with GDI kept only as a fallback. Capture is DXGI Desktop
+> Duplication. It still copies each frame to system memory, which is why it tops out at 53–56
+> of 60 fps on the test PC (§0), but it is nowhere near the GDI worst case described above.
 
 ---
 
@@ -346,15 +457,20 @@ around it is not rebuilding on every frame. Worth a quick check, not a redesign.
 
 ### 5.4 What the single biggest limiter is
 
-Ranked by how much I believe each is costing you *today*:
+> **Superseded by measurement (§0).** The ranking below was my prediction before measuring.
+> What the probe actually found, in order: (1) the viewer's jitter buffer — **121 ms**, now
+> ~1 ms; (2) bandwidth ramp-up keeping the stream at 720p for ~15 s, now fixed with a start
+> bitrate; (3) software encoding cost, now on the GPU; (4) capture — DXGI, not GDI, and the
+> remaining ceiling at 53–56 fps. Item 1 below was wrong.
 
-1. **GDI screen capture at 4.1 megapixels** — plausibly 30–60 ms/frame, and unfixable from
-   Java. (Confirm first; this is a belief, not a measurement.)
+Ranked by how much I believed each was costing you before measuring:
+
+1. ~~**GDI screen capture at 4.1 megapixels**~~ — it is DXGI, see §1.
 2. **The viewer's jitter buffer** — 100–150 ms of invisible latency, no Flutter API.
 3. **Software VP8 at 4.1 megapixels** — ~16 ms/frame of CPU, fixable two ways (drop
    resolution, or hardware H.264).
-4. **Bandwidth ramp-up** — seconds of bad first impression, which you have just addressed.
-5. The content hint, which you have just fixed and which may have been a large chunk of it.
+4. **Bandwidth ramp-up** — seconds of bad first impression.
+5. The content hint, already fixed before this work.
 
 ---
 
@@ -419,19 +535,17 @@ prerequisite for §6.1 anyway. Reorder the codec preference in the SDP. Caveat: 
 baseline is noticeably worse than VP8 on sharp text at low bitrate, so only prefer H.264 once
 hardware encoding is on, or where you have the bitrate to spare.
 
-### 6.5 DXGI capture — highest payoff of all, but **not reachable from Java**
+### 6.5 GPU-resident capture — the remaining gap to a steady 60 fps
 
-This is the one that hurts. `webrtc-java`'s documented API has no capture-backend selector,
-and libwebrtc's default is GDI. To get DXGI you would need to either patch and rebuild the
-webrtc-java native library with `set_allow_directx_capturer(true)`, or write your own capture
-path and feed frames in as an external video source.
+> **Updated after measuring.** `webrtc-java` already uses DXGI (§1), so "switch to DXGI" is
+> done. What remains is that libwebrtc's DXGI capturer copies every frame from the GPU into
+> system memory and converts it on the CPU before the encoder — measured ceiling 53–56 of
+> 60 fps on the test PC, and the sent rate equals the captured rate in every run.
 
-The second option is actually the pragmatic middle road if you want to stay in Java: a small
-native (or JNA-driven) DXGI capturer feeding a custom video source. It is real work and real
-risk, and it is most of what the Rust agent would give you for free.
-
-**Verify first** (§7). If webrtc-java already enables DirectX internally, this whole section
-evaporates and your situation is much better than I think.
+Getting past that means keeping the captured texture on the GPU and handing it straight to the
+hardware encoder (zero-copy). Two ways: a custom native DXGI capturer feeding `webrtc-java`'s
+`CustomVideoSource` (still copies once, so a partial win), or the Rust agent, which does it
+natively. This is the honest remaining distance to a steady 60.
 
 ### 6.6 Jitter/pacing polish and measurement plumbing — low payoff each, low effort
 
@@ -458,15 +572,17 @@ Java.
 
 ### Summary table
 
-| # | Change | Payoff | Effort | Java agent or rewrite? |
+| # | Change | Payoff | Effort | Status |
 |---|---|---|---|---|
-| 6.1 | Hardware H.264 (`HardwareVideoEncoderFactory`) | High | Low | **Java, available in 1.0.2** |
-| 6.2 | Cap at 1920×1080 | High | Trivial | Java |
-| 6.3 | Playout delay / jitter buffer | High (latency) | Medium | Java sender-side if plumbed; web viewer via JS; native viewer needs a patch |
-| 6.4 | Prefer H.264 over VP8 | Medium | Low | Java |
-| 6.5 | DXGI capture | **Highest** | High | Patched native lib, or rewrite |
-| 6.6 | Stats, pacing polish | Low each | Low | Java |
-| 6.7 | Rust agent | Decisive | Very high | Rewrite |
+| 6.1 | Hardware H.264 (`HardwareVideoEncoderFactory`) | High | Low | **Done** — measured 45–48 fps, 7 ms, half the CPU |
+| 6.2 | Cap resolution | High | Trivial | **Done** — 1920×1200 |
+| 6.3 | Playout delay / jitter buffer | High (latency) | Medium | **Done, sender-side** — 121 ms → ~1 ms, all viewers |
+| 6.4 | Prefer H.264 over VP8 | Medium | Low | **Done** when the GPU encodes H.264 |
+| — | Start bitrate | High (first seconds) | Trivial | **Done** — 1080p immediately |
+| — | Capture at 2× display rate | Medium | Trivial | **Done** — 49 → 53–56 fps captured |
+| 6.5 | GPU-resident capture | **Highest remaining** | High | Not done — custom native capturer or rewrite |
+| 6.6 | Stats | Low | Low | **Done** — agent log + viewer status line |
+| 6.7 | Rust agent | Decisive | Very high | Planned (`plan.md` §9) |
 
 ---
 
@@ -493,9 +609,11 @@ Four numbers tell you almost everything. All are available from `getStats()`.
   settle the whole argument.
 - `encoderImplementation` — tells you whether hardware encoding actually engaged after §6.1.
 
-**To confirm the capture backend**, turn libwebrtc logging up to verbose on the agent and look
-for `Create DesktopCapturer of type ScreenCapturerWinGdi` (or `...WinDirectx`). libwebrtc logs
-this at construction. That single log line decides how much of §6.5 applies to you.
+**All of the above is now automated.** `perf-probe.cmd` prints these numbers for a test stream,
+`perf-probe.cmd --capturer` prints the capture backend, and during a real session the agent
+logs a line like `1920x1080 H264 [MediaFoundation (AMDh264Encoder)] capture 52 fps, sent 52 fps,
+encode 15 ms/frame, 6400 kbps, limited by none` and sends the same numbers to the viewer's
+status line.
 
 **For input-to-photon**, the cheap trick is the one the hobbyist testers use: put the viewer
 and the controlled machine's own display side by side, open a millisecond-resolution clock or
@@ -505,15 +623,20 @@ those apart is the whole question.
 
 ---
 
-## 8. If you only do three things
+## 8. What to do next
 
-1. `setMaxFrameSize(1920, 1080)`.
-2. Switch to `PeerConnectionFactory.builder().setVideoEncoderFactory(new HardwareVideoEncoderFactory())`
-   and log `encoderImplementation` to confirm it engaged.
-3. Log `qualityLimitationReason` and mean jitter buffer delay, and let those two numbers tell
-   you whether your next move is §6.3 (latency) or §6.5 (capture).
+The three things this section used to recommend are done (§0). Next, in order:
 
-Then re-measure before touching anything else.
+1. **Measure input-to-photon on two real machines** with the photo test above. Until then,
+   "as fast as AnyDesk" is a hope, not a result.
+2. **Run `perf-probe.cmd` on an actual lab PC**, with `--hw=true` and `--hw=false`. Its GPU is
+   what matters, not this laptop's.
+3. **For a steady 60 fps**: GPU-resident capture (§6.5) — the Rust agent, or a custom native
+   capturer as a stepping stone.
+
+Every setting is a system property on the agent (`-Durdms.video.hardware=false`,
+`-Durdms.video.playoutMaxMs=…`, `-Durdms.video.maxWidth=…`, `-Durdms.video.startBitrate=…`), so
+a lab can be tuned without a rebuild. See `VideoTuning.java`.
 
 ---
 
