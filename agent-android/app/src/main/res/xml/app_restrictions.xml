@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction
+        android:key="telemetry_enabled"
+        android:title="@string/mc_telemetry_title"
+        android:description="@string/mc_telemetry_desc"
+        android:restrictionType="bool"
+        android:defaultValue="true" />
+    <restriction
+        android:key="activity_logging_enabled"
+        android:title="@string/mc_activity_title"
+        android:description="@string/mc_activity_desc"
+        android:restrictionType="bool"
+        android:defaultValue="true" />
+    <restriction
+        android:key="security_logs_enabled"
+        android:title="@string/mc_security_title"
+        android:description="@string/mc_security_desc"
+        android:restrictionType="bool"
+        android:defaultValue="true" />
+    <restriction
+        android:key="network_metadata_enabled"
+        android:title="@string/mc_network_title"
+        android:description="@string/mc_network_desc"
+        android:restrictionType="bool"
+        android:defaultValue="false" />
+    <restriction
+        android:key="privacy_mode"
+        android:title="@string/mc_privacy_title"
+        android:description="@string/mc_privacy_desc"
+        android:restrictionType="choice"
+        android:entries="@array/mc_privacy_entries"
+        android:entryValues="@array/mc_privacy_values"
+        android:defaultValue="STANDARD" />
+    <restriction
+        android:key="heartbeat_interval_sec"
+        android:title="@string/mc_hb_title"
+        android:restrictionType="integer"
+        android:defaultValue="10" />
+    <restriction
+        android:key="activity_batch_interval_sec"
+        android:title="@string/mc_batch_title"
+        android:restrictionType="integer"
+        android:defaultValue="30" />
+</restrictions>
+

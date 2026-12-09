@@ -2,6 +2,7 @@ package com.urdms.agent
 
 import android.Manifest
 import android.app.Activity
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -31,7 +32,10 @@ object Prefs {
     fun clear(c: Context) = p(c).edit().clear().apply()
 }
 
-/** Pairing screen + status. Everything the agent does is visible here and in its notification. */
+/**
+ * Pairing screen + enterprise compliance & privacy status.
+ * Transparently shows official admin framework posture and active telemetry policy.
+ */
 class MainActivity : Activity() {
     private lateinit var status: TextView
 
@@ -41,20 +45,23 @@ class MainActivity : Activity() {
 
         val pad = (16 * resources.displayMetrics.density).toInt()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pad, pad, pad, pad) }
-        status = TextView(this).apply { textSize = 16f }
+        status = TextView(this).apply { textSize = 15f }
         val server = EditText(this).apply { hint = "Server, e.g. http://192.168.1.10:8080"; inputType = InputType.TYPE_TEXT_VARIATION_URI; setText(Prefs.server(context) ?: "http://") }
         val code = EditText(this).apply { hint = "6-digit pairing code"; inputType = InputType.TYPE_CLASS_NUMBER }
         val pair = Button(this).apply { text = "Pair this device" }
-        val start = Button(this).apply { text = "Start agent" }
+        val start = Button(this).apply { text = "Start managed agent" }
+        val adminBtn = Button(this).apply { text = "Activate Enterprise Device Admin" }
+        val usageBtn = Button(this).apply { text = "Grant Usage Access (UsageStatsManager)" }
         val access = Button(this).apply { text = "Enable remote touch control (Accessibility)" }
         val unpair = Button(this).apply { text = "Unpair" }
         val info = TextView(this).apply {
-            text = "\nWhat this app does:\n• Keeps this device connected to your organization's URDMS server.\n" +
-                "• An administrator can view the screen only after you tap Allow on the screen-capture prompt.\n" +
-                "• Touch control works only if you enable the Accessibility service.\n" +
-                "• A notification is always visible while the agent or a session is running."
+            text = "\nEnterprise Monitoring & OS Privacy Compliance:\n" +
+                "• Uses official Android frameworks (DevicePolicyManager, UsageStatsManager, JobScheduler).\n" +
+                "• Collects operational health & structured activity logs WITHOUT screen capture or screen-sharing notifications.\n" +
+                "• Screen viewing only occurs if you explicitly tap Allow on Android's per-session screen-capture prompt.\n" +
+                "• Provision full Device Owner via: adb shell dpm set-device-owner com.urdms.agent/.EnterpriseAdminReceiver"
         }
-        listOf(status, server, code, pair, start, access, unpair, info).forEach { root.addView(it) }
+        listOf(status, server, code, pair, start, adminBtn, usageBtn, access, unpair, info).forEach { root.addView(it) }
         setContentView(ScrollView(this).apply { addView(root) })
 
         pair.setOnClickListener {
@@ -71,15 +78,25 @@ class MainActivity : Activity() {
                     if (res.isSuccessful) {
                         Prefs.save(this, url, j.getString("token"), j.getLong("deviceId"))
                         startAgent()
-                        "Paired as device ${j.getLong("deviceId")}. Agent started."
+                        TelemetrySyncJobService.schedule(this)
+                        "Paired as device ${j.getLong("deviceId")}. Managed agent started."
                     } else "Pairing failed: ${j.optString("message", "HTTP ${res.code}")}"
                 } catch (e: Exception) { "Pairing failed: ${e.message}" }
                 runOnUiThread { status.text = msg }
             }
         }
         start.setOnClickListener { if (Prefs.token(this) == null) status.text = "Pair first" else startAgent() }
+        adminBtn.setOnClickListener {
+            val i = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, EnterpriseAdminReceiver.componentName(this@MainActivity))
+                putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, getString(R.string.admin_description))
+            }
+            startActivity(i)
+        }
+        usageBtn.setOnClickListener { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
         access.setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         unpair.setOnClickListener {
+            TelemetrySyncJobService.cancel(this)
             stopService(Intent(this, AgentService::class.java))
             Prefs.clear(this)
             refresh()
@@ -92,9 +109,17 @@ class MainActivity : Activity() {
     }
 
     private fun refresh() {
-        status.text = if (Prefs.token(this) == null) "Not paired" else
-            "Paired: device ${Prefs.deviceId(this)} → ${Prefs.server(this)}\n" +
-                "Touch control: ${if (ControlService.instance != null) "enabled" else "disabled"}"
+        val mode = EnterpriseAdminReceiver.managementMode(this)
+        val usage = ManagedPolicyManager.hasUsageAccess(this)
+        val policy = ManagedPolicyManager.current(this)
+        val paired = if (Prefs.token(this) == null) "Not paired"
+        else "Paired: device ${Prefs.deviceId(this)} -> ${Prefs.server(this)}"
+        status.text = "$paired\n" +
+            "Management mode: $mode\n" +
+            "UsageStats access: ${if (usage) "granted" else "not granted"}\n" +
+            "Privacy mode: ${policy.privacyMode} (telemetry=${policy.telemetryEnabled}, activity=${policy.activityLoggingEnabled})\n" +
+            "Background screen capture: DISABLED (no screen-share notifications)\n" +
+            "Touch control (optional): ${if (ControlService.instance != null) "enabled" else "disabled"}"
     }
 
     private fun startAgent() {

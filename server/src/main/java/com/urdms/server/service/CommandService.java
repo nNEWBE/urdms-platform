@@ -30,6 +30,7 @@ public class CommandService {
             Map.entry("list_processes", Role.OPERATOR),
             Map.entry("kill_process", Role.OPERATOR),
             Map.entry("cancel_shutdown", Role.OPERATOR),
+            Map.entry("sync_telemetry", Role.OPERATOR),
             Map.entry("restart", Role.ADMIN),
             Map.entry("shutdown", Role.ADMIN),
             Map.entry("logoff", Role.ADMIN),

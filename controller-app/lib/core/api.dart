@@ -145,4 +145,25 @@ class Api extends ChangeNotifier {
     final r = await post('/api/devices/$deviceId/commands?wait=$wait', {'action': action, 'args': args ?? {}});
     return Map<String, dynamic>.from(r);
   }
+
+  Future<List<dynamic>> activityLogs(int deviceId, {String? category, int limit = 100}) async {
+    final q = category != null && category.isNotEmpty ? '&category=$category' : '';
+    final r = await get('/api/devices/$deviceId/activity-logs?limit=$limit$q');
+    return List<dynamic>.from(r as List);
+  }
+
+  Future<Map<String, dynamic>> purgeActivityLogs(int deviceId) async {
+    final r = await delete('/api/devices/$deviceId/activity-logs');
+    return Map<String, dynamic>.from(r as Map);
+  }
+
+  Future<Map<String, dynamic>> monitoringPolicy() async {
+    final r = await get('/api/monitoring/policy');
+    return Map<String, dynamic>.from(r as Map);
+  }
+
+  Future<Map<String, dynamic>> updateMonitoringPolicy(Map<String, dynamic> body) async {
+    final r = await put('/api/monitoring/policy', body);
+    return Map<String, dynamic>.from(r as Map);
+  }
 }

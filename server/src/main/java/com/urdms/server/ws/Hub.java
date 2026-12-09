@@ -7,6 +7,7 @@ import com.urdms.server.config.IceProperties;
 import com.urdms.server.domain.*;
 import com.urdms.server.security.UserPrincipal;
 import com.urdms.server.service.AuditService;
+import com.urdms.server.service.MonitoringPolicyService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -38,6 +39,8 @@ public class Hub {
     private final DeviceRepository devices;
     private final BlockedAppRepository blockedRepo;
     private final SoftwareRequestRepository requests;
+    private final DeviceActivityLogRepository activityLogs;
+    private final MonitoringPolicyService policyService;
     private final AuditService audit;
     private final IceProperties ice;
 
@@ -49,9 +52,11 @@ public class Hub {
     private volatile List<BlockedApp> blocklist = List.of();
 
     public Hub(ObjectMapper json, DeviceRepository devices, BlockedAppRepository blockedRepo,
-               SoftwareRequestRepository requests, AuditService audit, IceProperties ice) {
+               SoftwareRequestRepository requests, DeviceActivityLogRepository activityLogs,
+               MonitoringPolicyService policyService, AuditService audit, IceProperties ice) {
         this.json = json; this.devices = devices; this.blockedRepo = blockedRepo;
-        this.requests = requests; this.audit = audit; this.ice = ice;
+        this.requests = requests; this.activityLogs = activityLogs;
+        this.policyService = policyService; this.audit = audit; this.ice = ice;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -102,6 +107,28 @@ public class Hub {
         if (l.foregroundTitle != null) n.put("foregroundTitle", l.foregroundTitle);
         if (l.alert != null) n.put("alert", l.alert);
         n.put("activeSessions", l.activeSessions);
+        if (l.batteryLevel != null) n.put("batteryLevel", l.batteryLevel);
+        if (l.charging != null) n.put("charging", l.charging);
+        if (l.chargeSource != null) n.put("chargeSource", l.chargeSource);
+        if (l.batteryTempC != null) n.put("batteryTempC", l.batteryTempC);
+        if (l.thermalStatus != null) n.put("thermalStatus", l.thermalStatus);
+        if (l.storageUsed != null) n.put("storageUsed", l.storageUsed);
+        if (l.storageTotal != null) n.put("storageTotal", l.storageTotal);
+        if (l.screenInteractive != null) n.put("screenInteractive", l.screenInteractive);
+        if (l.powerSaveMode != null) n.put("powerSaveMode", l.powerSaveMode);
+        if (l.networkType != null) n.put("networkType", l.networkType);
+        if (l.networkMetered != null) n.put("networkMetered", l.networkMetered);
+        if (l.vpnActive != null) n.put("vpnActive", l.vpnActive);
+        if (l.managementMode != null) n.put("managementMode", l.managementMode);
+        if (l.securityPatch != null) n.put("securityPatch", l.securityPatch);
+        if (l.deviceEncrypted != null) n.put("deviceEncrypted", l.deviceEncrypted);
+        if (l.screenLockEnforced != null) n.put("screenLockEnforced", l.screenLockEnforced);
+        if (l.usageAccessGranted != null) n.put("usageAccessGranted", l.usageAccessGranted);
+        if (l.accessibilityEnabled != null) n.put("accessibilityEnabled", l.accessibilityEnabled);
+        if (l.securityLoggingActive != null) n.put("securityLoggingActive", l.securityLoggingActive);
+        if (l.networkLoggingActive != null) n.put("networkLoggingActive", l.networkLoggingActive);
+        if (l.telemetryMode != null) n.put("telemetryMode", l.telemetryMode);
+        if (l.lastTelemetryAt != null) n.put("lastTelemetryAt", l.lastTelemetryAt.toString());
         return n;
     }
 
@@ -138,6 +165,9 @@ public class Hub {
             deviceChanged(d);
             send(ws, Map.of("type", "welcome", "deviceId", d.id, "name", nz(d.name, d.hostname),
                     "iceServers", iceServers()));
+            if ("android".equalsIgnoreCase(d.platform)) {
+                send(ws, policyService.toAgentMessage(policyService.current()));
+            }
             pushRequestsToAgent(d.id);
         });
         log.info("Agent {} connected from {}", deviceId, remoteIp);
@@ -169,10 +199,17 @@ public class Hub {
                 d.platform = text(m, "platform", d.platform);
                 d.agentVersion = text(m, "agentVersion", d.agentVersion);
                 if (d.name == null || d.name.isBlank()) d.name = d.hostname;
+                LiveState l = live(deviceId);
+                if (m.hasNonNull("managementMode")) l.managementMode = text(m, "managementMode", l.managementMode);
+                if (m.hasNonNull("telemetryMode")) l.telemetryMode = text(m, "telemetryMode", l.telemetryMode);
                 devices.save(d);
                 deviceChanged(d);
+                if ("android".equalsIgnoreCase(d.platform)) {
+                    sendToAgent(deviceId, policyService.toAgentMessage(policyService.current()));
+                }
             });
             case "heartbeat" -> handleHeartbeat(deviceId, m);
+            case "activity_logs" -> handleActivityLogs(deviceId, m);
             case "thumbnail" -> {
                 LiveState l = live(deviceId);
                 l.thumbnail = m.path("jpeg").asText(null);
@@ -199,6 +236,22 @@ public class Hub {
         }
     }
 
+    public void ingestHttpTelemetry(Device d, JsonNode payload, String remoteIp) {
+        if (remoteIp != null && !remoteIp.isBlank()) {
+            d.ip = remoteIp;
+        }
+        if (payload.has("heartbeat") && payload.get("heartbeat").isObject()) {
+            handleHeartbeat(d.id, payload.get("heartbeat"));
+        } else {
+            d.lastSeen = Instant.now();
+            devices.save(d);
+            deviceChanged(d);
+        }
+        if (payload.has("events")) {
+            handleActivityLogs(d.id, payload);
+        }
+    }
+
     private void handleHeartbeat(long deviceId, JsonNode m) {
         LiveState l = live(deviceId);
         l.cpu = m.has("cpu") ? m.get("cpu").asDouble() : null;
@@ -207,6 +260,29 @@ public class Hub {
         l.uptime = m.has("uptime") ? m.get("uptime").asLong() : null;
         l.foregroundApp = m.path("foregroundApp").asText(null);
         l.foregroundTitle = m.path("foregroundTitle").asText(null);
+        l.lastTelemetryAt = Instant.now();
+
+        if (m.hasNonNull("batteryLevel")) l.batteryLevel = m.get("batteryLevel").asInt();
+        if (m.hasNonNull("charging")) l.charging = m.get("charging").asBoolean();
+        if (m.hasNonNull("chargeSource")) l.chargeSource = text(m, "chargeSource", null);
+        if (m.hasNonNull("batteryTempC")) l.batteryTempC = m.get("batteryTempC").asDouble();
+        if (m.hasNonNull("thermalStatus")) l.thermalStatus = text(m, "thermalStatus", null);
+        if (m.hasNonNull("storageUsed")) l.storageUsed = m.get("storageUsed").asLong();
+        if (m.hasNonNull("storageTotal")) l.storageTotal = m.get("storageTotal").asLong();
+        if (m.hasNonNull("screenInteractive")) l.screenInteractive = m.get("screenInteractive").asBoolean();
+        if (m.hasNonNull("powerSaveMode")) l.powerSaveMode = m.get("powerSaveMode").asBoolean();
+        if (m.hasNonNull("networkType")) l.networkType = text(m, "networkType", null);
+        if (m.hasNonNull("networkMetered")) l.networkMetered = m.get("networkMetered").asBoolean();
+        if (m.hasNonNull("vpnActive")) l.vpnActive = m.get("vpnActive").asBoolean();
+        if (m.hasNonNull("managementMode")) l.managementMode = text(m, "managementMode", null);
+        if (m.hasNonNull("securityPatch")) l.securityPatch = text(m, "securityPatch", null);
+        if (m.hasNonNull("deviceEncrypted")) l.deviceEncrypted = m.get("deviceEncrypted").asBoolean();
+        if (m.hasNonNull("screenLockEnforced")) l.screenLockEnforced = m.get("screenLockEnforced").asBoolean();
+        if (m.hasNonNull("usageAccessGranted")) l.usageAccessGranted = m.get("usageAccessGranted").asBoolean();
+        if (m.hasNonNull("accessibilityEnabled")) l.accessibilityEnabled = m.get("accessibilityEnabled").asBoolean();
+        if (m.hasNonNull("securityLoggingActive")) l.securityLoggingActive = m.get("securityLoggingActive").asBoolean();
+        if (m.hasNonNull("networkLoggingActive")) l.networkLoggingActive = m.get("networkLoggingActive").asBoolean();
+        if (m.hasNonNull("telemetryMode")) l.telemetryMode = text(m, "telemetryMode", null);
 
         String hay = (nz(l.foregroundApp, "") + " " + nz(l.foregroundTitle, "")).toLowerCase(Locale.ROOT).replace(" ", "");
         final String alert = blocklist.stream()
@@ -225,6 +301,48 @@ public class Hub {
             }
             deviceChanged(d);
         });
+    }
+
+    private static final Set<String> LOG_CATEGORIES = Set.of("APP_USAGE", "SCREEN_STATE", "SECURITY", "NETWORK", "POLICY");
+
+    private void handleActivityLogs(long deviceId, JsonNode m) {
+        JsonNode events = m.path("events");
+        if (!events.isArray() || events.isEmpty()) return;
+        List<DeviceActivityLog> batch = new ArrayList<>();
+        int count = 0;
+        for (JsonNode ev : events) {
+            if (++count > 100) break;
+            String cat = ev.path("category").asText("APP_USAGE").trim().toUpperCase(Locale.ROOT);
+            if (!LOG_CATEGORIES.contains(cat)) cat = "POLICY";
+            String eventType = text(ev, "eventType", "EVENT");
+            if (eventType == null || eventType.isBlank()) continue;
+
+            DeviceActivityLog row = new DeviceActivityLog();
+            row.deviceId = deviceId;
+            String ts = ev.path("timestamp").asText(null);
+            if (ts != null && !ts.isBlank()) {
+                try { row.timestamp = Instant.parse(ts); } catch (Exception ignored) { row.timestamp = Instant.now(); }
+            }
+            row.category = cat;
+            row.eventType = eventType.length() > 64 ? eventType.substring(0, 64) : eventType;
+            row.packageName = text(ev, "packageName", null);
+            row.appLabel = text(ev, "appLabel", null);
+            String det = ev.path("details").asText(null);
+            row.details = det == null || det.isBlank() ? null : (det.length() > 1000 ? det.substring(0, 1000) : det);
+            row.sourceFramework = text(ev, "sourceFramework", "UsageStatsManager");
+            batch.add(row);
+        }
+        if (batch.isEmpty()) return;
+        List<DeviceActivityLog> saved = activityLogs.saveAll(batch);
+        broadcast(Map.of("type", "activity_log_batch", "deviceId", deviceId, "events", saved));
+    }
+
+    public void broadcastMonitoringPolicy(MonitoringPolicy p) {
+        Map<String, Object> msg = policyService.toAgentMessage(p);
+        devices.findAll().stream()
+                .filter(d -> "android".equalsIgnoreCase(d.platform) && isOnline(d.id))
+                .forEach(d -> sendToAgent(d.id, msg));
+        broadcast(Map.of("type", "monitoring_policy", "policy", p));
     }
 
     private void handleSoftwareRequest(long deviceId, JsonNode m) {

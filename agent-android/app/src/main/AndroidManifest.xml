@@ -8,7 +8,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
@@ -17,6 +20,11 @@
         android:label="@string/app_name"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+
+        <!-- Official Android Enterprise Managed Configurations schema -->
+        <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/app_restrictions" />
 
         <activity
             android:name=".MainActivity"
@@ -27,21 +35,56 @@
             </intent-filter>
         </activity>
 
-        <!-- Asks the user for screen-capture consent (Android requires it for every session). -->
+        <!-- Only launched when an interactive remote screen-view session is explicitly requested. -->
         <activity
             android:name=".ProjectionActivity"
             android:excludeFromRecents="true"
             android:exported="false"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
+        <!-- Persistent MDM connection & telemetry service (uses specialUse; never mediaProjection for monitoring). -->
         <service
             android:name=".AgentService"
             android:exported="false"
             android:foregroundServiceType="specialUse|mediaProjection">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the device connected to the organization's device-management server" />
+                android:value="Keeps the managed device connected to the organization's device-management server for compliant telemetry" />
         </service>
+
+        <!-- Doze-compatible periodic background telemetry sync via official JobScheduler (no notifications). -->
+        <service
+            android:name=".TelemetrySyncJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Official Android Enterprise Device Admin / Device Owner receiver. -->
+        <receiver
+            android:name=".EnterpriseAdminReceiver"
+            android:exported="true"
+            android:label="@string/admin_label"
+            android:description="@string/admin_description"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+                <action android:name="android.app.action.SECURITY_LOGS_AVAILABLE" />
+                <action android:name="android.app.action.NETWORK_LOGS_AVAILABLE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Restarts compliant telemetry scheduler after device reboot or app update. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Optional: enables remote touch control. The user must switch it on in Accessibility settings. -->
         <service

@@ -15,3 +15,5 @@ agent-windows/dev-home/
 ai-service/*.log
 agent-android/local.properties
 *.env
+**/hs_err_pid*.log
+**/replay_pid*.log

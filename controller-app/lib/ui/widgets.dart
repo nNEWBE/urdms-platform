@@ -125,6 +125,11 @@ class StatusChip extends StatelessWidget {
       'OK' => Colors.green,
       'FAILED' => Colors.red,
       'OFFLINE' => Colors.grey,
+      'APP_USAGE' => Colors.blue,
+      'SCREEN_STATE' => Colors.teal,
+      'SECURITY' => Colors.deepOrange,
+      'NETWORK' => Colors.indigo,
+      'POLICY' => Colors.purple,
       _ => Colors.blueGrey,
     };
     return Container(

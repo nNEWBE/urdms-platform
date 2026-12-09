@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -19,9 +20,15 @@ class DevicePage extends StatefulWidget {
 }
 
 class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateMixin {
-  late final TabController _tabs = TabController(length: 3, vsync: this);
+  late final TabController _tabs = TabController(length: 4, vsync: this);
 
   int get id => widget.deviceId;
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    super.dispose();
+  }
 
   Future<void> _cmd(String action, {Map<String, dynamic>? args, String? confirmText, bool danger = false}) async {
     if (confirmText != null && !await confirm(context, 'Confirm', confirmText, danger: danger)) return;
@@ -98,6 +105,7 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
           return Scaffold(appBar: AppBar(), body: const EmptyState(Icons.device_unknown, 'Device not found (it may have been revoked).'));
         }
         final online = d['online'] == true;
+        final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
         final wide = MediaQuery.sizeOf(context).width >= 900;
         final info = _InfoPanel(d: d);
         final actions = Wrap(spacing: 8, runSpacing: 8, children: [
@@ -113,6 +121,8 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
               label: const Text('Remote control'),
             ),
           if (Api.I.isOperator) ...[
+            if (isAndroid)
+              OutlinedButton.icon(onPressed: online ? () => _cmd('sync_telemetry') : null, icon: const Icon(Icons.sync), label: const Text('Sync telemetry')),
             OutlinedButton.icon(onPressed: online ? () => _cmd('lock') : null, icon: const Icon(Icons.lock), label: const Text('Lock')),
             OutlinedButton.icon(onPressed: online ? _message : null, icon: const Icon(Icons.message), label: const Text('Message')),
           ],
@@ -143,17 +153,18 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
                   padding: const EdgeInsets.all(16),
                   child: wide
                       ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          SizedBox(width: 420, child: _Thumb(id: id, online: online)),
+                          SizedBox(width: 420, child: _Thumb(id: id, online: online, d: d)),
                           const SizedBox(width: 16),
                           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [info, const SizedBox(height: 12), actions])),
                         ])
                       : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          _Thumb(id: id, online: online), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
+                          _Thumb(id: id, online: online, d: d), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
                         ]),
                 ),
               ),
               SliverToBoxAdapter(
-                child: TabBar(controller: _tabs, tabs: const [
+                child: TabBar(controller: _tabs, isScrollable: true, tabs: const [
+                  Tab(icon: Icon(Icons.timeline), text: 'Activity & telemetry'),
                   Tab(icon: Icon(Icons.apps), text: 'Installed apps'),
                   Tab(icon: Icon(Icons.memory), text: 'Processes'),
                   Tab(icon: Icon(Icons.history), text: 'Commands'),
@@ -161,6 +172,7 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
               ),
             ],
             body: TabBarView(controller: _tabs, children: [
+              _ActivityLogsTab(deviceId: id, online: online, isAndroid: isAndroid),
               _AppsTab(deviceId: id, online: online),
               _ProcessesTab(deviceId: id, online: online),
               _HistoryTab(deviceId: id),
@@ -175,26 +187,46 @@ class _DevicePageState extends State<DevicePage> with SingleTickerProviderStateM
 class _Thumb extends StatelessWidget {
   final int id;
   final bool online;
-  const _Thumb({required this.id, required this.online});
+  final Map<String, dynamic> d;
+  const _Thumb({required this.id, required this.online, required this.d});
 
   @override
-  Widget build(BuildContext context) => ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: AspectRatio(
-          aspectRatio: 16 / 9,
-          child: Container(
-            color: Colors.black,
-            child: online
-                ? ValueListenableBuilder<Uint8List?>(
-                    valueListenable: Live.I.thumb(id),
-                    builder: (_, img, __) => img == null
-                        ? const Center(child: CircularProgressIndicator())
-                        : Image.memory(img, fit: BoxFit.contain, gaplessPlayback: true),
-                  )
-                : const Center(child: Text('Offline', style: TextStyle(color: Colors.white54))),
-          ),
+  Widget build(BuildContext context) {
+    final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
+    final cs = Theme.of(context).colorScheme;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: AspectRatio(
+        aspectRatio: 16 / 9,
+        child: Container(
+          color: isAndroid ? cs.surfaceContainerHighest : Colors.black,
+          child: online
+              ? ValueListenableBuilder<Uint8List?>(
+                  valueListenable: Live.I.thumb(id),
+                  builder: (_, img, __) {
+                    if (img != null) return Image.memory(img, fit: BoxFit.contain, gaplessPlayback: true);
+                    if (isAndroid) {
+                      return Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          Icon(Icons.verified_user_outlined, size: 42, color: cs.primary),
+                          const SizedBox(height: 10),
+                          Text('Background Monitoring Active (${d['managementMode'] ?? 'STANDARD'})',
+                              style: const TextStyle(fontWeight: FontWeight.w600), textAlign: TextAlign.center),
+                          const SizedBox(height: 4),
+                          Text('Collecting telemetry & activity logs via official admin APIs.\nNo screen-sharing notification initialized.',
+                              style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant), textAlign: TextAlign.center),
+                        ]),
+                      );
+                    }
+                    return const Center(child: CircularProgressIndicator());
+                  },
+                )
+              : Center(child: Text('Offline', style: TextStyle(color: isAndroid ? cs.outline : Colors.white54))),
         ),
-      );
+      ),
+    );
+  }
 }
 
 class _InfoPanel extends StatelessWidget {
@@ -203,12 +235,18 @@ class _InfoPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
     final ramPct = (d['ramUsed'] != null && (d['ramTotal'] ?? 0) > 0) ? d['ramUsed'] / d['ramTotal'] : 0.0;
+    final storagePct = (d['storageUsed'] != null && (d['storageTotal'] ?? 0) > 0) ? d['storageUsed'] / d['storageTotal'] : 0.0;
+    final bat = d['batteryLevel'];
     final rows = <List<String>>[
       ['Hostname', '${d['hostname'] ?? '-'}'],
       ['IP address', '${d['ip'] ?? '-'}'],
       ['Operating system', '${d['os'] ?? '-'}'],
       ['Platform / agent', '${d['platform'] ?? '-'} / ${d['agentVersion'] ?? '-'}'],
+      if (isAndroid) ['Management mode', '${d['managementMode'] ?? 'STANDARD'} · ${d['telemetryMode'] ?? 'OFFICIAL_ADMIN_NO_CAPTURE'}'],
+      if (isAndroid && d['securityPatch'] != null) ['Security patch', '${d['securityPatch']}'],
+      if (isAndroid) ['Network / thermal', '${d['networkType'] ?? '-'}${d['vpnActive'] == true ? ' (VPN)' : ''}${d['networkMetered'] == true ? ' · Metered' : ''} · Thermal ${d['thermalStatus'] ?? '-'}'],
       ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
       ['Foreground app', '${d['foregroundApp'] ?? '-'}'],
       ['Window title', '${d['foregroundTitle'] ?? '-'}'],
@@ -223,8 +261,23 @@ class _InfoPanel extends StatelessWidget {
           child: ListTile(leading: const Icon(Icons.warning, color: Colors.red), title: Text(d['alert'])),
         ),
       if (d['online'] == true) ...[
-        _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
+        if (!isAndroid)
+          _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%')
+        else if (bat != null)
+          _bar(context, 'Bat', (bat as num).toDouble() / 100, '$bat%${d['charging'] == true ? ' (${d['chargeSource'] ?? 'Charging'})' : ''}${d['batteryTempC'] != null ? ' · ${d['batteryTempC']}°C' : ''}'),
         _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
+        if (isAndroid && (d['storageTotal'] ?? 0) > 0)
+          _bar(context, 'Disk', (storagePct as num).toDouble(), '${fmtBytes(d['storageUsed'])} / ${fmtBytes(d['storageTotal'])}'),
+        const SizedBox(height: 8),
+      ],
+      if (isAndroid) ...[
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          _postureChip('Encrypted', d['deviceEncrypted'] == true),
+          _postureChip('Screen Lock', d['screenLockEnforced'] == true),
+          _postureChip('UsageStats', d['usageAccessGranted'] == true),
+          _postureChip('Security Logs', d['securityLoggingActive'] == true),
+          _postureChip('Network Logs', d['networkLoggingActive'] == true),
+        ]),
         const SizedBox(height: 8),
       ],
       Table(
@@ -239,6 +292,13 @@ class _InfoPanel extends StatelessWidget {
       ),
     ]);
   }
+
+  Widget _postureChip(String label, bool active) => Chip(
+        visualDensity: VisualDensity.compact,
+        avatar: Icon(active ? Icons.check_circle : Icons.remove_circle_outline,
+            size: 16, color: active ? Colors.green : Colors.grey),
+        label: Text(label, style: const TextStyle(fontSize: 11)),
+      );
 
   Widget _bar(BuildContext context, String label, double v, String text) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 4),
@@ -258,6 +318,159 @@ class _InfoPanel extends StatelessWidget {
           SizedBox(width: 140, child: Text(text, style: const TextStyle(fontSize: 12))),
         ]),
       );
+}
+
+// ------------------------------------------------------------------ activity logs
+
+class _ActivityLogsTab extends StatefulWidget {
+  final int deviceId;
+  final bool online;
+  final bool isAndroid;
+  const _ActivityLogsTab({required this.deviceId, required this.online, required this.isAndroid});
+
+  @override
+  State<_ActivityLogsTab> createState() => _ActivityLogsTabState();
+}
+
+class _ActivityLogsTabState extends State<_ActivityLogsTab> with AutomaticKeepAliveClientMixin {
+  List<dynamic>? _logs;
+  bool _loading = false;
+  String? _category;
+  StreamSubscription? _sub;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+    _sub = Live.I.events.listen((m) {
+      if (!mounted) return;
+      if (m['type'] == 'activity_log_batch' && m['deviceId'] == widget.deviceId) {
+        final incoming = (m['events'] as List?) ?? const [];
+        setState(() {
+          final current = List<dynamic>.from(_logs ?? []);
+          for (final e in incoming.reversed) {
+            if (_category == null || e['category'] == _category) {
+              current.insert(0, e);
+            }
+          }
+          if (current.length > 200) current.removeRange(200, current.length);
+          _logs = current;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final r = await guard(context, () => Api.I.activityLogs(widget.deviceId, category: _category));
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      if (r != null) _logs = r;
+    });
+  }
+
+  Future<void> _syncNow() async {
+    toast(context, 'Syncing official telemetry...');
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'sync_telemetry', {}, 30));
+    if (r != null && mounted) {
+      toast(context, '${r['status']}: ${r['output'] ?? 'Synced'}', error: r['status'] != 'OK');
+      _load();
+    }
+  }
+
+  Future<void> _purge() async {
+    if (!await confirm(context, 'Purge activity logs', 'Delete all stored activity logs for this device?', danger: true, ok: 'Purge')) return;
+    if (!mounted) return;
+    await guard(context, () => Api.I.purgeActivityLogs(widget.deviceId), success: 'Logs purged');
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final categories = <String?>[null, 'APP_USAGE', 'SCREEN_STATE', 'SECURITY', 'NETWORK', 'POLICY'];
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          DropdownButton<String?>(
+            value: _category,
+            hint: const Text('All categories'),
+            items: [
+              for (final c in categories)
+                DropdownMenuItem(value: c, child: Text(c ?? 'All categories')),
+            ],
+            onChanged: (v) {
+              setState(() => _category = v);
+              _load();
+            },
+          ),
+          FilledButton.tonalIcon(
+            onPressed: !_loading ? _load : null,
+            icon: _loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
+            label: const Text('Refresh'),
+          ),
+          if (widget.isAndroid && Api.I.isOperator)
+            FilledButton.icon(
+              onPressed: widget.online ? _syncNow : null,
+              icon: const Icon(Icons.sync),
+              label: const Text('Sync telemetry'),
+            ),
+          if (Api.I.isAdmin)
+            OutlinedButton.icon(
+              onPressed: _purge,
+              icon: const Icon(Icons.delete_sweep_outlined),
+              label: const Text('Purge'),
+            ),
+        ]),
+      ),
+      Expanded(
+        child: _logs == null
+            ? const Center(child: CircularProgressIndicator())
+            : _logs!.isEmpty
+                ? EmptyState(
+                    Icons.timeline,
+                    widget.isAndroid
+                        ? 'No activity logs yet.\nEvents from UsageStatsManager & DevicePolicyManager appear here automatically without screen capture.'
+                        : 'No mobile activity logs recorded for this device.',
+                  )
+                : ListView.separated(
+                    itemCount: _logs!.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final e = _logs![i];
+                      final cat = (e['category'] ?? '').toString();
+                      final icon = switch (cat) {
+                        'SECURITY' => Icons.security,
+                        'NETWORK' => Icons.lan_outlined,
+                        'SCREEN_STATE' => Icons.screen_lock_portrait,
+                        'POLICY' => Icons.policy_outlined,
+                        _ => Icons.apps,
+                      };
+                      final pkg = e['appLabel'] ?? e['packageName'];
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(icon),
+                        title: Text('${e['eventType']}${pkg != null ? ' · $pkg' : ''}'),
+                        subtitle: Text('${e['sourceFramework'] ?? ''} · ${fmtTime(e['timestamp'])}${e['details'] != null ? '\n${e['details']}' : ''}'),
+                        isThreeLine: e['details'] != null,
+                        trailing: StatusChip(cat),
+                      );
+                    },
+                  ),
+      ),
+    ]);
+  }
 }
 
 // ------------------------------------------------------------------ apps

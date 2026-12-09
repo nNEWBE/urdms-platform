@@ -3,4 +3,30 @@
     <string name="app_name">URDMS Agent</string>
     <string name="control_label">URDMS remote control</string>
     <string name="control_description">Lets an authorized administrator tap and swipe on this device during a remote session that you approved. A notification is always shown while a session is active.</string>
+    <string name="admin_label">URDMS Enterprise Device Admin</string>
+    <string name="admin_description">Official Android Enterprise admin component for compliant operational telemetry, security posture reporting, and remote lock without screen capture.</string>
+
+    <string name="mc_telemetry_title">Collect operational telemetry</string>
+    <string name="mc_telemetry_desc">Collect battery, storage, memory, thermal, and connectivity state via official OS APIs.</string>
+    <string name="mc_activity_title">Collect activity logs</string>
+    <string name="mc_activity_desc">Collect app foreground/background and screen state transitions via UsageStatsManager.</string>
+    <string name="mc_security_title">Collect Device Owner security logs</string>
+    <string name="mc_security_desc">Collect OS security audit events via DevicePolicyManager when Device Owner is active.</string>
+    <string name="mc_network_title">Collect Device Owner network metadata</string>
+    <string name="mc_network_desc">Collect DNS and connection metadata (no packet payloads) when Device Owner is active.</string>
+    <string name="mc_privacy_title">Telemetry privacy mode</string>
+    <string name="mc_privacy_desc">STANDARD, HASH_PACKAGES, or MINIMAL operational-only collection.</string>
+    <string name="mc_hb_title">Telemetry interval (seconds)</string>
+    <string name="mc_batch_title">Activity batch interval (seconds)</string>
+
+    <string-array name="mc_privacy_entries">
+        <item>Standard (package names + labels)</item>
+        <item>Hashed packages (SHA-256 anonymized)</item>
+        <item>Minimal (operational health only)</item>
+    </string-array>
+    <string-array name="mc_privacy_values">
+        <item>STANDARD</item>
+        <item>HASH_PACKAGES</item>
+        <item>MINIMAL</item>
+    </string-array>
 </resources>

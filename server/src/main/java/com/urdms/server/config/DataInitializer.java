@@ -1,6 +1,7 @@
 package com.urdms.server.config;
 
 import com.urdms.server.domain.*;
+import com.urdms.server.ws.Hub;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
@@ -16,10 +17,12 @@ public class DataInitializer implements ApplicationRunner {
     private final CatalogItemRepository catalog;
     private final BlockedAppRepository blocked;
     private final PasswordEncoder encoder;
+    private final Hub hub;
 
     public DataInitializer(UserAccountRepository users, CatalogItemRepository catalog,
-                           BlockedAppRepository blocked, PasswordEncoder encoder) {
-        this.users = users; this.catalog = catalog; this.blocked = blocked; this.encoder = encoder;
+                           BlockedAppRepository blocked, PasswordEncoder encoder, Hub hub) {
+        this.users = users; this.catalog = catalog; this.blocked = blocked;
+        this.encoder = encoder; this.hub = hub;
     }
 
     @Override
@@ -63,6 +66,7 @@ public class DataInitializer implements ApplicationRunner {
                 b.pattern = i[0]; b.label = i[1];
                 blocked.save(b);
             }
+            hub.refreshBlocklist();
         }
     }
 }

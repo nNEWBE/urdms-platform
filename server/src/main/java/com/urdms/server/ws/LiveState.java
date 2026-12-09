@@ -15,4 +15,28 @@ public class LiveState {
     public volatile String thumbnail;
     public volatile Instant thumbnailAt;
     public volatile int activeSessions;
+
+    // Enterprise mobile operational telemetry & compliance posture (populated without screen capture)
+    public volatile Integer batteryLevel;
+    public volatile Boolean charging;
+    public volatile String chargeSource;
+    public volatile Double batteryTempC;
+    public volatile String thermalStatus;
+    public volatile Long storageUsed;
+    public volatile Long storageTotal;
+    public volatile Boolean screenInteractive;
+    public volatile Boolean powerSaveMode;
+    public volatile String networkType;
+    public volatile Boolean networkMetered;
+    public volatile Boolean vpnActive;
+    public volatile String managementMode;
+    public volatile String securityPatch;
+    public volatile Boolean deviceEncrypted;
+    public volatile Boolean screenLockEnforced;
+    public volatile Boolean usageAccessGranted;
+    public volatile Boolean accessibilityEnabled;
+    public volatile Boolean securityLoggingActive;
+    public volatile Boolean networkLoggingActive;
+    public volatile String telemetryMode;
+    public volatile Instant lastTelemetryAt;
 }

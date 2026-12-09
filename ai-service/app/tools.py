@@ -59,12 +59,19 @@ def _summary(d: dict) -> dict:
     ram = None
     if d.get("ramUsed") and d.get("ramTotal"):
         ram = round(d["ramUsed"] / d["ramTotal"] * 100)
-    return {
+    out = {
         "id": d["id"], "name": _label(d), "lab": d.get("lab"), "online": d.get("online"),
-        "cpuPercent": d.get("cpu"), "ramPercent": ram, "foregroundApp": d.get("foregroundApp"),
+        "platform": d.get("platform"), "cpuPercent": d.get("cpu"), "ramPercent": ram,
+        "foregroundApp": d.get("foregroundApp"),
         "windowTitle": (d.get("foregroundTitle") or "")[:80] or None, "alert": d.get("alert"),
         "ip": d.get("ip"), "os": d.get("os"),
     }
+    if d.get("platform") == "android":
+        out["batteryLevel"] = d.get("batteryLevel")
+        out["networkType"] = d.get("networkType")
+        out["managementMode"] = d.get("managementMode")
+        out["telemetryMode"] = d.get("telemetryMode")
+    return out
 
 
 def _result(r: dict) -> dict:

@@ -18,6 +18,7 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   String? _lab;
+  String? _platform;
   String _query = '';
   bool _seatView = true;
 
@@ -31,8 +32,9 @@ class _DashboardPageState extends State<DashboardPage> {
         if (_lab != null && !labs.contains(_lab)) _lab = null;
         final list = all.where((d) {
           if (_lab != null && (d['lab'] ?? 'Lab 1') != _lab) return false;
+          if (_platform != null && (d['platform'] ?? 'windows').toString().toLowerCase() != _platform) return false;
           if (_query.isEmpty) return true;
-          final hay = '${d['name']} ${d['hostname']} ${d['ip']} ${d['foregroundApp']} ${d['id']}'.toLowerCase();
+          final hay = '${d['name']} ${d['hostname']} ${d['ip']} ${d['foregroundApp']} ${d['platform']} ${d['managementMode']} ${d['id']}'.toLowerCase();
           return hay.contains(_query);
         }).toList();
         final online = list.where((d) => d['online'] == true).length;
@@ -63,6 +65,16 @@ class _DashboardPageState extends State<DashboardPage> {
                     ],
                     onChanged: (v) => setState(() => _lab = v),
                   ),
+                  DropdownButton<String?>(
+                    value: _platform,
+                    hint: const Text('All devices'),
+                    items: const [
+                      DropdownMenuItem(value: null, child: Text('All platforms')),
+                      DropdownMenuItem(value: 'windows', child: Text('Windows PCs')),
+                      DropdownMenuItem(value: 'android', child: Text('Mobile (Android)')),
+                    ],
+                    onChanged: (v) => setState(() => _platform = v),
+                  ),
                   SegmentedButton<bool>(
                     segments: const [
                       ButtonSegment(value: true, icon: Icon(Icons.event_seat), label: Text('Seats')),
@@ -71,12 +83,18 @@ class _DashboardPageState extends State<DashboardPage> {
                     selected: {_seatView},
                     onSelectionChanged: (s) => setState(() => _seatView = s.first),
                   ),
-                  if (Api.I.isAdmin)
+                  if (Api.I.isAdmin) ...[
+                    OutlinedButton.icon(
+                      onPressed: () => showMobilePolicyDialog(context),
+                      icon: const Icon(Icons.shield_outlined),
+                      label: const Text('Mobile policy'),
+                    ),
                     FilledButton.icon(
                       onPressed: () => showPairingDialog(context, _lab),
                       icon: const Icon(Icons.add),
                       label: const Text('Add device'),
                     ),
+                  ],
                 ]),
                 const SizedBox(height: 16),
                 LayoutBuilder(builder: (context, c) {
@@ -274,6 +292,7 @@ class DeviceTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final id = d['id'] as int;
     final online = d['online'] == true;
+    final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
     final alert = d['alert'] as String?;
     final cs = Theme.of(context).colorScheme;
     return Card(
@@ -289,16 +308,18 @@ class DeviceTile extends StatelessWidget {
           AspectRatio(
             aspectRatio: 16 / 9,
             child: Stack(fit: StackFit.expand, children: [
-              Container(color: Colors.black),
+              Container(color: isAndroid ? cs.surfaceContainerHighest : Colors.black),
               if (online)
                 ValueListenableBuilder<Uint8List?>(
                   valueListenable: Live.I.thumb(id),
-                  builder: (_, img, __) => img == null
-                      ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                      : Image.memory(img, fit: BoxFit.contain, gaplessPlayback: true),
+                  builder: (_, img, __) {
+                    if (img != null) return Image.memory(img, fit: BoxFit.contain, gaplessPlayback: true);
+                    if (isAndroid) return _MobileTelemetryPreview(d: d);
+                    return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+                  },
                 )
               else
-                const Center(child: Icon(Icons.power_settings_new, color: Colors.white38, size: 32)),
+                Center(child: Icon(isAndroid ? Icons.smartphone : Icons.power_settings_new, color: isAndroid ? cs.outline : Colors.white38, size: 32)),
               if ((d['activeSessions'] ?? 0) > 0)
                 const Positioned(left: 6, top: 6, child: Icon(Icons.cast_connected, color: Colors.purpleAccent, size: 18)),
               if (alert != null)
@@ -330,6 +351,10 @@ class DeviceTile extends StatelessWidget {
               Row(children: [
                 StatusDot(online),
                 const SizedBox(width: 6),
+                if (isAndroid) ...[
+                  Icon(Icons.smartphone, size: 14, color: cs.primary),
+                  const SizedBox(width: 4),
+                ],
                 Expanded(child: Text(deviceLabel(d), style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
               ]),
               const SizedBox(height: 2),
@@ -339,8 +364,13 @@ class DeviceTile extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
               if (online)
-                Text('CPU ${(d['cpu'] ?? 0).toStringAsFixed(0)}% · RAM ${_ramPct(d)}%',
-                    style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+                Text(
+                  isAndroid
+                      ? 'Bat ${d['batteryLevel'] ?? '-'}% · ${d['networkType'] ?? '-'} · RAM ${_ramPct(d)}%'
+                      : 'CPU ${(d['cpu'] ?? 0).toStringAsFixed(0)}% · RAM ${_ramPct(d)}%',
+                  style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant),
+                  overflow: TextOverflow.ellipsis,
+                ),
             ]),
           ),
         ]),
@@ -362,18 +392,175 @@ class _DeviceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final online = d['online'] == true;
+    final isAndroid = (d['platform'] ?? '').toString().toLowerCase() == 'android';
     return ListTile(
-      leading: StatusDot(online, size: 12),
+      leading: Row(mainAxisSize: MainAxisSize.min, children: [
+        StatusDot(online, size: 10),
+        const SizedBox(width: 6),
+        Icon(isAndroid ? Icons.smartphone : Icons.computer, size: 18),
+      ]),
       title: Text(deviceLabel(d)),
       subtitle: Text('${d['lab'] ?? ''} · ${d['ip'] ?? '-'} · ${online ? (d['foregroundApp'] ?? 'idle') : 'offline'}'
+          '${d['managementMode'] != null ? ' · ${d['managementMode']}' : ''}'
           '${d['alert'] != null ? ' · ${d['alert']}' : ''}'),
       trailing: online
-          ? Text('CPU ${(d['cpu'] ?? 0).toStringAsFixed(0)}%')
+          ? Text(isAndroid ? 'Bat ${d['batteryLevel'] ?? '-'}% · ${d['networkType'] ?? '-'}' : 'CPU ${(d['cpu'] ?? 0).toStringAsFixed(0)}%')
           : null,
       textColor: d['alert'] != null ? Colors.red : null,
       onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: d['id'] as int))),
     );
   }
+}
+
+/// Non-screen-sharing live operational telemetry preview for managed mobile devices.
+class _MobileTelemetryPreview extends StatelessWidget {
+  final Map<String, dynamic> d;
+  const _MobileTelemetryPreview({required this.d});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final mode = (d['managementMode'] ?? 'STANDARD').toString();
+    final bat = d['batteryLevel'];
+    final charging = d['charging'] == true;
+    final net = (d['networkType'] ?? '-').toString();
+    final screenOn = d['screenInteractive'] == true;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Icon(Icons.shield_outlined, size: 14, color: cs.primary),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(mode, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: cs.primary),
+                  overflow: TextOverflow.ellipsis),
+            ),
+            const SizedBox(width: 28),
+          ]),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+            Column(children: [
+              Icon(charging ? Icons.battery_charging_full : Icons.battery_std, size: 20, color: cs.onSurface),
+              Text(bat != null ? '$bat%' : '-', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+            ]),
+            Column(children: [
+              Icon(net == 'WIFI' ? Icons.wifi : (net == 'CELLULAR' ? Icons.signal_cellular_alt : Icons.lan), size: 20, color: cs.onSurface),
+              Text(net, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+            ]),
+            Column(children: [
+              Icon(screenOn ? Icons.smartphone : Icons.screen_lock_portrait, size: 20, color: cs.onSurface),
+              Text(screenOn ? 'Active' : 'Idle', style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+            ]),
+          ]),
+          Text('Official telemetry · No screen capture', style: TextStyle(fontSize: 9.5, color: cs.onSurfaceVariant),
+              overflow: TextOverflow.ellipsis),
+        ],
+      ),
+    );
+  }
+}
+
+/// Admin dialog to configure enterprise mobile monitoring scope & OS privacy mode.
+Future<void> showMobilePolicyDialog(BuildContext context) async {
+  final current = await guard(context, () => Api.I.monitoringPolicy());
+  if (current == null || !context.mounted) return;
+  bool telemetry = current['telemetryEnabled'] ?? true;
+  bool activity = current['activityLoggingEnabled'] ?? true;
+  bool security = current['securityLogsEnabled'] ?? true;
+  bool network = current['networkMetadataEnabled'] ?? false;
+  String privacyMode = (current['privacyMode'] ?? 'STANDARD').toString();
+  final hbCtl = TextEditingController(text: '${current['heartbeatIntervalSec'] ?? 10}');
+  final batchCtl = TextEditingController(text: '${current['activityBatchIntervalSec'] ?? 30}');
+  final retCtl = TextEditingController(text: '${current['retentionHours'] ?? 168}');
+
+  await showDialog(
+    context: context,
+    builder: (c) => StatefulBuilder(
+      builder: (c, setState) => AlertDialog(
+        title: const Text('Enterprise Mobile Monitoring Policy'),
+        content: SizedBox(
+          width: 460,
+          child: SingleChildScrollView(
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text(
+                'Uses official Android Enterprise & UsageStats frameworks without initializing screen-sharing notifications.',
+                style: TextStyle(fontSize: 12),
+              ),
+              const SizedBox(height: 8),
+              SwitchListTile(
+                dense: true,
+                title: const Text('Operational telemetry'),
+                subtitle: const Text('Battery, RAM, storage, thermal, connectivity'),
+                value: telemetry,
+                onChanged: (v) => setState(() => telemetry = v),
+              ),
+              SwitchListTile(
+                dense: true,
+                title: const Text('Activity logs (UsageStatsManager)'),
+                subtitle: const Text('App foreground/background & screen state transitions'),
+                value: activity,
+                onChanged: (v) => setState(() => activity = v),
+              ),
+              SwitchListTile(
+                dense: true,
+                title: const Text('Security audit logs (Device Owner)'),
+                subtitle: const Text('OS keyguard, ADB & cert events via DevicePolicyManager'),
+                value: security,
+                onChanged: (v) => setState(() => security = v),
+              ),
+              SwitchListTile(
+                dense: true,
+                title: const Text('Network metadata (Device Owner)'),
+                subtitle: const Text('DNS/connection metadata only (zero packet payload)'),
+                value: network,
+                onChanged: (v) => setState(() => network = v),
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: privacyMode,
+                decoration: const InputDecoration(labelText: 'OS Privacy Minimization Mode'),
+                items: const [
+                  DropdownMenuItem(value: 'STANDARD', child: Text('STANDARD — Package names & app labels')),
+                  DropdownMenuItem(value: 'HASH_PACKAGES', child: Text('HASH_PACKAGES — SHA-256 anonymized packages')),
+                  DropdownMenuItem(value: 'MINIMAL', child: Text('MINIMAL — Operational health & posture only')),
+                ],
+                onChanged: (v) => setState(() => privacyMode = v ?? 'STANDARD'),
+              ),
+              const SizedBox(height: 10),
+              Row(children: [
+                Expanded(child: TextField(controller: hbCtl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Telemetry (s)'))),
+                const SizedBox(width: 8),
+                Expanded(child: TextField(controller: batchCtl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Batch (s)'))),
+                const SizedBox(width: 8),
+                Expanded(child: TextField(controller: retCtl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Retention (h)'))),
+              ]),
+            ]),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () async {
+              final r = await guard(c, () => Api.I.updateMonitoringPolicy({
+                    'telemetryEnabled': telemetry,
+                    'activityLoggingEnabled': activity,
+                    'securityLogsEnabled': security,
+                    'networkMetadataEnabled': network,
+                    'privacyMode': privacyMode,
+                    'heartbeatIntervalSec': int.tryParse(hbCtl.text) ?? 10,
+                    'activityBatchIntervalSec': int.tryParse(batchCtl.text) ?? 30,
+                    'retentionHours': int.tryParse(retCtl.text) ?? 168,
+                  }), success: 'Policy saved & pushed to managed devices');
+              if (r != null && c.mounted) Navigator.pop(c);
+            },
+            child: const Text('Save & apply'),
+          ),
+        ],
+      ),
+    ),
+  );
 }
 
 /// Generates a one-time pairing code for a new PC (optionally pre-assigned to a seat).
