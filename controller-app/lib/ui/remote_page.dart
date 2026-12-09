@@ -868,6 +868,8 @@ class _RemotePageState extends State<RemotePage> {
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
             decoration: BoxDecoration(color: const Color(0xFF171D2D), borderRadius: BorderRadius.circular(28), border: Border.all(color: const Color(0xFF2A3350))),
             child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              if (_audioSender != null)
+                btn(_talking ? Icons.mic_rounded : Icons.mic_none_rounded, _talking ? 'End voice call (${_voiceLabel.toLowerCase()})' : 'Start a voice call with the PC user', _toggleVoice, on: _talking),
               btn(Icons.ads_click_rounded, _android ? 'Next tap is Back' : 'Next tap is a right-click', () => setState(() => _rightClickNext = !_rightClickNext), on: _rightClickNext),
               btn(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded, 'Keyboard', () => setState(() => _showKeyboard = !_showKeyboard), on: _showKeyboard),
               btn(Icons.backspace_outlined, 'Backspace', () => _send({'t': 'special', 'k': 'backspace'})),
