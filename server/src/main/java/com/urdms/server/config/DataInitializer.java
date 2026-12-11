@@ -6,8 +6,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
+
+import java.util.Arrays;
+import java.util.stream.Collectors;
 
 /** Seeds a first admin account, an approved software catalog and a default blocklist. */
 @Component
@@ -20,13 +24,25 @@ public class DataInitializer implements ApplicationRunner {
     private final Hub hub;
     private final LabRepository labs;
     private final DeviceRepository deviceRepo;
+    private final JdbcTemplate jdbc;
 
     public DataInitializer(UserAccountRepository users, CatalogItemRepository catalog,
                            BlockedAppRepository blocked, PasswordEncoder encoder, Hub hub,
-                           LabRepository labs, DeviceRepository deviceRepo) {
+                           LabRepository labs, DeviceRepository deviceRepo, JdbcTemplate jdbc) {
         this.labs = labs; this.deviceRepo = deviceRepo;
         this.users = users; this.catalog = catalog; this.blocked = blocked;
-        this.encoder = encoder; this.hub = hub;
+        this.encoder = encoder; this.hub = hub; this.jdbc = jdbc;
+    }
+
+    /** Keeps Hibernate's enum check constraint synced with {@link Role} when new roles are added on upgraded DBs. */
+    private void syncRoleConstraint() {
+        try {
+            String allowed = Arrays.stream(Role.values()).map(r -> "'" + r.name() + "'").collect(Collectors.joining(", "));
+            jdbc.execute("ALTER TABLE admin_users DROP CONSTRAINT IF EXISTS admin_users_role_check");
+            jdbc.execute("ALTER TABLE admin_users ADD CONSTRAINT admin_users_role_check CHECK (role IN (" + allowed + "))");
+        } catch (Exception e) {
+            log.debug("Skipping role constraint sync: {}", e.getMessage());
+        }
     }
 
     /** Existing installs only had a lab name on each PC: give every such name a Lab sized to fit its seats. */
@@ -50,6 +66,7 @@ public class DataInitializer implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
+        syncRoleConstraint();
         if (users.count() == 0) {
             UserAccount u = new UserAccount();
             u.username = "admin";

@@ -324,15 +324,29 @@ public final class ProtectedApps {
         final char[][] result = {null};
         try {
             SwingUtilities.invokeAndWait(() -> {
-                JPasswordField field = new JPasswordField(18);
-                JLabel msg = new JLabel("<html><b>" + html(appName) + "</b> is protected by the lab administrator.<br>"
-                        + "Enter the administrator password to uninstall it."
-                        + (attempt > 1 ? "<br><font color='#c0392b'>Wrong password, try again.</font>" : "") + "</html>");
-                JPanel panel = new JPanel(new BorderLayout(0, 10));
+                JPasswordField field = new JPasswordField(24);
+                char echo = field.getEchoChar();
+                field.setPreferredSize(new Dimension(320, 30));
+                JCheckBox show = new JCheckBox("Show password");
+                show.setFocusPainted(false);
+                show.addActionListener(e -> field.setEchoChar(show.isSelected() ? (char) 0 : echo));
+
+                JLabel msg = new JLabel("<html><div style='width:320px'><b>" + html(appName)
+                        + "</b> is protected by the lab administrator.<br>"
+                        + "Enter the administrator password to authorize uninstall."
+                        + (attempt > 1 ? "<br><br><font color='#c0392b'><b>Incorrect password, please try again.</b></font>" : "")
+                        + "</div></html>");
+
+                JPanel inputBox = new JPanel(new BorderLayout(0, 6));
+                inputBox.add(field, BorderLayout.CENTER);
+                inputBox.add(show, BorderLayout.SOUTH);
+
+                JPanel panel = new JPanel(new BorderLayout(0, 12));
                 panel.add(msg, BorderLayout.NORTH);
-                panel.add(field, BorderLayout.CENTER);
+                panel.add(inputBox, BorderLayout.CENTER);
+
                 JOptionPane pane = new JOptionPane(panel, JOptionPane.WARNING_MESSAGE, JOptionPane.OK_CANCEL_OPTION);
-                JDialog dialog = pane.createDialog("URDMS - protected software");
+                JDialog dialog = pane.createDialog("URDMS — Protected Software");
                 dialog.setAlwaysOnTop(true);
                 dialog.addWindowFocusListener(new java.awt.event.WindowAdapter() {
                     @Override public void windowGainedFocus(java.awt.event.WindowEvent e) { field.requestFocusInWindow(); }

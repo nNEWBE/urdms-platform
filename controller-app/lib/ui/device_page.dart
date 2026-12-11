@@ -1,12 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
-import '../core/file_save.dart';
 import '../core/live.dart';
 import 'files_tab.dart';
 import 'software_tab.dart';
@@ -176,88 +173,278 @@ class _DevicePageState extends State<DevicePage> {
           return Scaffold(appBar: AppBar(), body: const EmptyState(Icons.device_unknown, 'Device not found (it may have been revoked).'));
         }
         final online = d['online'] == true;
-        final wide = MediaQuery.sizeOf(context).width >= 900;
+        final isAdmin = Api.I.isAdmin;
+        final isOp = Api.I.isOperator;
+        final wide = MediaQuery.sizeOf(context).width >= 960;
+
+        void openRemote({required bool control, bool camera = false}) {
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: control, camera: camera)),
+          );
+        }
+
+        final remoteCard = AppCard(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(children: [
+              Expanded(
+                child: AppButton(
+                  'View screen',
+                  icon: Icons.visibility_rounded,
+                  compact: true,
+                  expand: true,
+                  onPressed: online ? () => openRemote(control: false) : null,
+                ),
+              ),
+              if (isOp || Api.I.isClient) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: AppButton(
+                    'Remote control',
+                    icon: Icons.mouse_rounded,
+                    variant: BtnVariant.secondary,
+                    compact: true,
+                    expand: true,
+                    onPressed: online ? () => openRemote(control: true) : null,
+                  ),
+                ),
+              ],
+            ]),
+            if (isOp) ...[
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                  child: AppButton(
+                    'Camera',
+                    icon: Icons.videocam_outlined,
+                    variant: BtnVariant.outline,
+                    compact: true,
+                    expand: true,
+                    onPressed: online ? () => openRemote(control: false, camera: true) : null,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: AppButton(
+                    'Lock',
+                    icon: Icons.lock_outline_rounded,
+                    variant: BtnVariant.outline,
+                    compact: true,
+                    expand: true,
+                    onPressed: online ? () => _cmd('lock') : null,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: AppButton(
+                    'Message',
+                    icon: Icons.chat_bubble_outline_rounded,
+                    variant: BtnVariant.outline,
+                    compact: true,
+                    expand: true,
+                    onPressed: online ? _message : null,
+                  ),
+                ),
+              ]),
+            ],
+          ]),
+        );
+
+        final hasAdminOrPower = isAdmin || isOp;
+        final adminPowerCard = !hasAdminOrPower
+            ? null
+            : AppCard(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (isAdmin) ...[
+                      Text('Security', style: context.tt.labelMedium?.copyWith(color: context.cs.onSurfaceVariant)),
+                      AppButton(
+                        d['tamperProtected'] == true ? 'Uninstall password' : 'Set uninstall password',
+                        icon: d['tamperProtected'] == true ? Icons.verified_user_outlined : Icons.security_outlined,
+                        variant: BtnVariant.outline,
+                        compact: true,
+                        onPressed: () => _tamperPassword(d),
+                      ),
+                      if (isOp)
+                        Container(width: 1, height: 22, margin: const EdgeInsets.symmetric(horizontal: 4), color: context.line),
+                    ],
+                    Text('Power', style: context.tt.labelMedium?.copyWith(color: context.cs.onSurfaceVariant)),
+                    if (isAdmin) ...[
+                      AppButton(
+                        'Restart',
+                        icon: Icons.restart_alt_rounded,
+                        variant: BtnVariant.outline,
+                        compact: true,
+                        onPressed: online
+                            ? () => _cmd('restart',
+                                args: {'delaySeconds': 0},
+                                confirmText: 'Restart ${deviceLabel(d)} immediately? Unsaved work will be lost.',
+                                danger: true)
+                            : null,
+                      ),
+                      AppButton(
+                        'Shut down',
+                        icon: Icons.power_settings_new_rounded,
+                        variant: BtnVariant.destructive,
+                        compact: true,
+                        onPressed: online
+                            ? () => _cmd('shutdown',
+                                args: {'delaySeconds': 0},
+                                confirmText: 'Shut down ${deviceLabel(d)} immediately? Unsaved work will be lost.',
+                                danger: true)
+                            : null,
+                      ),
+                    ],
+                    if (isOp)
+                      AppButton(
+                        'Cancel shutdown',
+                        icon: Icons.cancel_schedule_send_outlined,
+                        variant: BtnVariant.ghost,
+                        compact: true,
+                        onPressed: online ? () => _cmd('cancel_shutdown') : null,
+                      ),
+                  ],
+                ),
+              );
+
         final info = _InfoPanel(d: d);
-        final actions = Wrap(spacing: 8, runSpacing: 8, children: [
-          AppButton('View screen',
-              icon: Icons.visibility_rounded,
-              onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false))) : null),
-          if (Api.I.isOperator || Api.I.isClient)
-            AppButton('Remote control',
-                icon: Icons.mouse,
-                variant: BtnVariant.secondary,
-                onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: true))) : null),
-          if (Api.I.isOperator)
-            AppButton('Camera',
-                icon: Icons.videocam_outlined,
-                variant: BtnVariant.outline,
-                onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false, camera: true))) : null),
-          if (Api.I.isOperator) ...[
-            AppButton('Lock', icon: Icons.lock_outline, variant: BtnVariant.outline, onPressed: online ? () => _cmd('lock') : null),
-            AppButton('Message', icon: Icons.chat_bubble_outline, variant: BtnVariant.outline, onPressed: online ? _message : null),
-          ],
-          if (Api.I.isAdmin) ...[
-            AppButton(
-                d['tamperProtected'] == true ? 'Uninstall password' : 'Set uninstall password',
-                icon: d['tamperProtected'] == true ? Icons.verified_user_outlined : Icons.security_outlined,
-                variant: BtnVariant.outline,
-                onPressed: () => _tamperPassword(d)),
-            AppButton('Restart',
-                icon: Icons.restart_alt_rounded,
-                variant: BtnVariant.outline,
-                onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)}? Unsaved work will be lost.', danger: true) : null),
-            AppButton('Shut down',
-                icon: Icons.power_settings_new_rounded,
-                variant: BtnVariant.destructive,
-                onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
-          ],
-          if (Api.I.isOperator)
-            AppButton('Cancel shutdown', icon: Icons.cancel_schedule_send, variant: BtnVariant.ghost, onPressed: online ? () => _cmd('cancel_shutdown') : null),
-        ]);
+        final thumb = _Thumb(
+          id: id,
+          online: online,
+          onTap: online ? () => openRemote(control: false) : null,
+        );
 
         // Files, apps, processes and command history are operator tools; viewers and clients get the live view only.
-        final tabs = Api.I.isOperator ? const ['Files', 'Installed apps', 'Processes', 'Commands'] : const <String>[];
+        final tabs = isOp
+            ? const [
+                (label: 'Files', icon: Icons.folder_outlined),
+                (label: 'Installed apps', icon: Icons.apps_rounded),
+                (label: 'Processes', icon: Icons.memory_rounded),
+                (label: 'Commands', icon: Icons.history_rounded),
+              ]
+            : const <({String label, IconData icon})>[];
+
         return DefaultTabController(
           key: ValueKey(tabs.length),
           length: tabs.isEmpty ? 1 : tabs.length,
           child: Scaffold(
-          appBar: AppBar(
-            title: Row(children: [Flexible(child: Text(deviceLabel(d), overflow: TextOverflow.ellipsis)), const SizedBox(width: 6), StatusDot(online)]),
-            actions: [
-              if (Api.I.isAdmin) IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit), onPressed: () => _edit(d)),
-              if (Api.I.isAdmin) IconButton(tooltip: 'Revoke', icon: const Icon(Icons.delete_outline), onPressed: () => _revoke(d)),
-            ],
-          ),
-          body: NestedScrollView(
-            headerSliverBuilder: (_, _) => [
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                  child: FadeSlideIn(child: wide
-                      ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          SizedBox(width: 420, child: _Thumb(id: id, online: online)),
-                          const SizedBox(width: 16),
-                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [info, const SizedBox(height: 12), actions])),
-                        ])
-                      : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          _Thumb(id: id, online: online), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
-                        ])),
+            appBar: AppBar(
+              title: Row(children: [
+                Flexible(child: Text(deviceLabel(d), overflow: TextOverflow.ellipsis)),
+                const SizedBox(width: 10),
+                AppBadge(
+                  online ? 'Online' : 'Offline',
+                  tone: online ? BadgeTone.success : BadgeTone.neutral,
+                  dot: true,
                 ),
-              ),
-              if (tabs.isNotEmpty)
+                if ('${d['lab'] ?? ''}'.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  AppBadge('${d['lab']}', tone: BadgeTone.neutral),
+                ],
+              ]),
+              actions: [
+                if (isAdmin) IconButton(tooltip: 'Edit device details', icon: const Icon(Icons.edit_outlined), onPressed: () => _edit(d)),
+                if (isAdmin) IconButton(tooltip: 'Revoke device', icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger), onPressed: () => _revoke(d)),
+                const SizedBox(width: 4),
+              ],
+            ),
+            body: NestedScrollView(
+              headerSliverBuilder: (_, _) => [
                 SliverToBoxAdapter(
-                  child: TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [for (final t in tabs) Tab(text: t)]),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 10),
+                    child: FadeSlideIn(
+                      child: wide
+                          ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              SizedBox(
+                                width: 390,
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                                  thumb,
+                                  const SizedBox(height: 10),
+                                  remoteCard,
+                                ]),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                                  info,
+                                  if (adminPowerCard != null) ...[
+                                    const SizedBox(height: 10),
+                                    adminPowerCard,
+                                  ],
+                                ]),
+                              ),
+                            ])
+                          : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                              thumb,
+                              const SizedBox(height: 10),
+                              remoteCard,
+                              const SizedBox(height: 10),
+                              info,
+                              if (adminPowerCard != null) ...[
+                                const SizedBox(height: 10),
+                                adminPowerCard,
+                              ],
+                            ]),
+                    ),
+                  ),
                 ),
-            ],
-            body: tabs.isEmpty
-                ? const SizedBox.shrink()
-                : TabBarView(children: [
-                    FilesTab(deviceId: id, online: online),
-                    SoftwareTab(deviceId: id, online: online),
-                    _ProcessesTab(deviceId: id, online: online),
-                    _HistoryTab(deviceId: id),
-                  ]),
-          ),
+                if (tabs.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+                      child: Container(
+                        padding: const EdgeInsets.all(4),
+                        decoration: BoxDecoration(
+                          color: context.cs.surface,
+                          borderRadius: BorderRadius.circular(Radii.lg),
+                          border: Border.all(color: context.line),
+                        ),
+                        child: TabBar(
+                          isScrollable: true,
+                          tabAlignment: TabAlignment.start,
+                          dividerHeight: 0,
+                          indicatorSize: TabBarIndicatorSize.tab,
+                          indicator: BoxDecoration(
+                            color: context.cs.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(Radii.md),
+                            border: Border.all(color: context.line),
+                          ),
+                          labelColor: context.cs.onSurface,
+                          unselectedLabelColor: context.cs.onSurfaceVariant,
+                          labelStyle: context.tt.labelLarge,
+                          unselectedLabelStyle: context.tt.labelMedium,
+                          labelPadding: const EdgeInsets.symmetric(horizontal: 14),
+                          tabs: [
+                            for (final t in tabs)
+                              Tab(
+                                height: 36,
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(t.icon, size: 16),
+                                  const SizedBox(width: 7),
+                                  Text(t.label),
+                                ]),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+              body: tabs.isEmpty
+                  ? const SizedBox.shrink()
+                  : TabBarView(children: [
+                      FilesTab(deviceId: id, online: online),
+                      SoftwareTab(deviceId: id, online: online),
+                      _ProcessesTab(deviceId: id, online: online),
+                      _HistoryTab(deviceId: id),
+                    ]),
+            ),
           ),
         );
       },
@@ -268,21 +455,25 @@ class _DevicePageState extends State<DevicePage> {
 class _Thumb extends StatelessWidget {
   final int id;
   final bool online;
-  const _Thumb({required this.id, required this.online});
+  final VoidCallback? onTap;
+  const _Thumb({required this.id, required this.online, this.onTap});
 
   @override
   Widget build(BuildContext context) => Container(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(Radii.lg),
-          border: Border.all(color: context.cs.outlineVariant),
+          border: Border.all(color: context.line),
         ),
         clipBehavior: Clip.antiAlias,
-        child: AspectRatio(
-          aspectRatio: 16 / 9,
-          child: Container(
-            color: const Color(0xFF05070C),
-            child: online
-                ? ThumbBuilder(
+        child: Material(
+          color: const Color(0xFF05070C),
+          child: InkWell(
+            onTap: onTap,
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: Stack(fit: StackFit.expand, children: [
+                if (online)
+                  ThumbBuilder(
                     id: id,
                     builder: (_, img, _) => AnimatedSwitcher(
                       duration: kMed,
@@ -291,13 +482,43 @@ class _Thumb extends StatelessWidget {
                           : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
                     ),
                   )
-                : Center(
+                else
+                  Center(
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.power_settings_new_rounded, color: Colors.white.withValues(alpha: 0.3), size: 34),
+                      Icon(Icons.power_settings_new_rounded, color: Colors.white.withValues(alpha: 0.3), size: 32),
                       const SizedBox(height: 6),
-                      Text('Offline', style: TextStyle(color: Colors.white.withValues(alpha: 0.4))),
+                      Text('Offline', style: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 12.5)),
                     ]),
                   ),
+                Positioned(
+                  left: 10,
+                  bottom: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.65),
+                      borderRadius: BorderRadius.circular(Radii.sm),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+                    ),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: online ? context.pal.success : Colors.white.withValues(alpha: 0.4),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        online ? 'Live screen · tap to open' : 'Screen unavailable',
+                        style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w500),
+                      ),
+                    ]),
+                  ),
+                ),
+              ]),
+            ),
           ),
         ),
       );
@@ -309,566 +530,137 @@ class _InfoPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ramPct = (d['ramUsed'] != null && (d['ramTotal'] ?? 0) > 0) ? d['ramUsed'] / d['ramTotal'] : 0.0;
-    final rows = <List<String>>[
-      ['Hostname', '${d['hostname'] ?? '-'}'],
-      ['IP address', '${d['ip'] ?? '-'}'],
-      ['Operating system', '${d['os'] ?? '-'}'],
-      ['Platform / agent', '${d['platform'] ?? '-'} / ${d['agentVersion'] ?? '-'}'],
-      ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
-      ['Foreground app', '${d['foregroundApp'] ?? '-'}'],
-      ['Window title', '${d['foregroundTitle'] ?? '-'}'],
-      ['Uptime', fmtUptime(d['uptime'])],
-      ['Last seen', fmtTime(d['lastSeen'])],
-      ['Tamper protection', d['tamperProtected'] == true ? 'On (uninstall password set)' : 'Off'],
-      ['Device ID', '${d['id']}'],
+    final online = d['online'] == true;
+    final cpuNum = ((d['cpu'] ?? 0) as num).toDouble();
+    final ramTotal = (d['ramTotal'] ?? 0) as num;
+    final ramUsed = (d['ramUsed'] ?? 0) as num;
+    final ramPct = (ramTotal > 0) ? (ramUsed / ramTotal).clamp(0.0, 1.0) : 0.0;
+    final seatStr = d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set';
+    final leftFacts = <(String, String)>[
+      ('Hostname', '${d['hostname'] ?? '-'}'),
+      ('IP address', '${d['ip'] ?? '-'}'),
+      ('OS', '${d['os'] ?? '-'}'),
+      ('Agent', '${d['platform'] ?? '-'} · ${d['agentVersion'] ?? '-'}'),
+      ('Lab / seat', '${d['lab'] ?? '-'} · $seatStr'),
+      ('Device ID', '#${d['id']}'),
     ];
-    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    final rightFacts = <(String, String)>[
+      ('Foreground', '${d['foregroundApp'] ?? '-'}'),
+      ('Window', '${d['foregroundTitle'] ?? '-'}'),
+      ('Uptime', fmtUptime(d['uptime'])),
+      ('Last seen', fmtTime(d['lastSeen'])),
+    ];
+    final tamperOn = d['tamperProtected'] == true;
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if (d['alert'] != null)
         Container(
-          margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.all(12),
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
             color: context.pal.danger.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(Radii.md),
             border: Border.all(color: context.pal.danger.withValues(alpha: 0.4)),
           ),
           child: Row(children: [
-            Icon(Icons.warning_amber_rounded, color: context.pal.danger),
-            const SizedBox(width: 10),
-            Expanded(child: Text('${d['alert']}', style: const TextStyle(fontWeight: FontWeight.w600))),
+            Icon(Icons.warning_amber_rounded, size: 18, color: context.pal.danger),
+            const SizedBox(width: 8),
+            Expanded(child: Text('${d['alert']}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
           ]),
         ),
-      Card(
-        margin: EdgeInsets.zero,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (d['online'] == true) ...[
-              _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
-              _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
-              const SizedBox(height: 10),
-              const Divider(),
-              const SizedBox(height: 8),
-            ],
-            Table(
-              columnWidths: const {0: IntrinsicColumnWidth()},
-              children: [
-                for (final r in rows)
-                  TableRow(children: [
-                    Padding(padding: const EdgeInsets.fromLTRB(0, 4, 20, 4), child: Text(r[0], style: TextStyle(color: context.cs.onSurfaceVariant))),
-                    Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: SelectableText(r[1], style: const TextStyle(fontWeight: FontWeight.w500))),
-                  ]),
+      AppCard(
+        padding: const EdgeInsets.all(14),
+        child: LayoutBuilder(builder: (context, box) {
+          final twoCol = box.maxWidth >= 520;
+          final cpuBar = _metricTile(context, 'CPU', cpuNum / 100, '${cpuNum.toStringAsFixed(0)}%');
+          final ramBar = _metricTile(context, 'RAM', ramPct, '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}');
+
+          return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (online) ...[
+              if (twoCol)
+                Row(children: [Expanded(child: cpuBar), const SizedBox(width: 14), Expanded(child: ramBar)])
+              else ...[
+                cpuBar,
+                const SizedBox(height: 8),
+                ramBar,
               ],
-            ),
-          ]),
+              Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Divider(height: 1, color: context.line)),
+            ],
+            if (twoCol)
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(child: _factColumn(context, leftFacts)),
+                const SizedBox(width: 20),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    _factColumn(context, rightFacts),
+                    _tamperRow(context, tamperOn),
+                  ]),
+                ),
+              ])
+            else ...[
+              _factColumn(context, [...leftFacts, ...rightFacts]),
+              _tamperRow(context, tamperOn),
+            ],
+          ]);
+        }),
+      ),
+    ]);
+  }
+
+  Widget _metricTile(BuildContext context, String label, double v, String text) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: context.cs.surfaceContainer,
+          borderRadius: BorderRadius.circular(Radii.md),
+          border: Border.all(color: context.line),
         ),
-      ),
-    ]);
-  }
-
-  Widget _bar(BuildContext context, String label, double v, String text) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5),
-        child: Row(children: [
-          SizedBox(width: 56, child: Text(label, style: TextStyle(fontWeight: FontWeight.w700, color: context.cs.onSurfaceVariant))),
-          Expanded(child: MiniBar(v, height: 9)),
-          const SizedBox(width: 12),
-          SizedBox(width: 128, child: Text(text, textAlign: TextAlign.end, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            Text(label, style: context.tt.labelSmall?.copyWith(color: context.cs.onSurfaceVariant, fontWeight: FontWeight.w700)),
+            Text(text, style: context.tt.labelMedium?.copyWith(fontWeight: FontWeight.w600)),
+          ]),
+          const SizedBox(height: 6),
+          MiniBar(v, height: 6),
         ]),
       );
-}
 
-// ------------------------------------------------------------------ files
-
-class _FilesTab extends StatefulWidget {
-  final int deviceId;
-  final bool online;
-  const _FilesTab({required this.deviceId, required this.online});
-
-  @override
-  State<_FilesTab> createState() => _FilesTabState();
-}
-
-class _FilesTabState extends State<_FilesTab> with AutomaticKeepAliveClientMixin {
-  String _path = '';
-  String? _parent;
-  bool _loading = false;
-  bool _busy = false;
-  bool _truncated = false;
-  String? _error;
-  List<Map<String, dynamic>>? _entries;
-
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.online) _load('');
-  }
-
-  Future<void> _load(String path) async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'list_files', {'path': path}, 30));
-    if (!mounted) return;
-    setState(() {
-      _loading = false;
-      if (r == null) return;
-      if (r['status'] != 'OK') {
-        _error = '${r['output'] ?? 'Failed to list files'}';
-        return;
-      }
-      final data = jsonDecode(r['output'] ?? '{}') as Map<String, dynamic>;
-      _path = (data['path'] ?? '').toString();
-      _parent = data['parent']?.toString();
-      _truncated = data['truncated'] == true;
-      _entries = (data['entries'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
-    });
-  }
-
-  Future<void> _upload() async {
-    if (_path.isEmpty) {
-      toast(context, 'Open a folder first before uploading', error: true);
-      return;
-    }
-    final picked = await FilePicker.pickFile(dialogTitle: 'Select file to upload');
-    if (picked == null || !mounted) return;
-    final len = await picked.length();
-    if (len != null && len > 100 * 1024 * 1024) {
-      if (mounted) toast(context, 'File exceeds 100 MB upload limit', error: true);
-      return;
-    }
-    setState(() => _busy = true);
-    try {
-      final bytes = await picked.readAsBytes();
-      if (!mounted) return;
-      if (bytes.length > 100 * 1024 * 1024) {
-        toast(context, 'File exceeds 100 MB upload limit', error: true);
-        return;
-      }
-      toast(context, 'Uploading ${picked.name}...');
-      final r = await guard(
-        context,
-        () => Api.I.upload('/api/devices/${widget.deviceId}/files/upload', picked.name, bytes, {'dir': _path}),
-      );
-      if (r != null && mounted) {
-        final ok = r['status'] == 'OK';
-        toast(context, ok ? 'Uploaded ${picked.name} to $_path' : '${r['output'] ?? 'Upload failed'}', error: !ok);
-        if (ok) _load(_path);
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _mkdir() async {
-    if (_path.isEmpty) {
-      toast(context, 'Open a folder first before creating a subfolder', error: true);
-      return;
-    }
-    final name = await prompt(context, 'Create folder', label: 'Folder name');
-    if (name == null || name.trim().isEmpty || !mounted) return;
-    final clean = name.trim();
-    if (clean.contains('/') || clean.contains('\\') || clean == '..' || clean == '.') {
-      toast(context, 'Invalid folder name', error: true);
-      return;
-    }
-    final sep = _path.contains('\\') ? '\\' : '/';
-    final target = _path.endsWith(sep) ? '$_path$clean' : '$_path$sep$clean';
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'mkdir', {'path': target}));
-    if (r != null && mounted) {
-      final ok = r['status'] == 'OK';
-      toast(context, ok ? 'Created folder $clean' : '${r['output'] ?? 'Failed'}', error: !ok);
-      if (ok) _load(_path);
-    }
-  }
-
-  Future<void> _download(Map<String, dynamic> entry) async {
-    final path = entry['path']?.toString() ?? '';
-    final name = entry['name']?.toString() ?? 'download.bin';
-    if (path.isEmpty) return;
-    setState(() => _busy = true);
-    try {
-      toast(context, 'Fetching $name from device...');
-      final transfer = await guard(context, () => Api.I.post('/api/devices/${widget.deviceId}/files/download', {'path': path}));
-      if (transfer == null || !mounted) return;
-      final tid = transfer['transferId']?.toString() ?? '';
-      final dlName = transfer['name']?.toString() ?? name;
-      final bytes = await guard(context, () => Api.I.downloadBytes('/api/files/transfers/$tid'));
-      if (bytes == null || !mounted) return;
-      final saved = await saveDownloadedFile(dlName, bytes);
-      if (!mounted) return;
-      if (saved != null) {
-        toast(context, 'Saved $dlName');
-      } else {
-        toast(context, 'Download cancelled');
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _delete(Map<String, dynamic> entry) async {
-    final name = entry['name']?.toString() ?? '';
-    final path = entry['path']?.toString() ?? '';
-    final isDir = entry['isDir'] == true;
-    final ok = await confirm(
-      context,
-      'Delete ${isDir ? 'folder' : 'file'}',
-      'Permanently delete "$name" from this device?${isDir ? ' All files inside will be removed.' : ''}',
-      danger: true,
-      ok: 'Delete',
-    );
-    if (!ok || !mounted) return;
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'delete_file', {'path': path}));
-    if (r != null && mounted) {
-      final success = r['status'] == 'OK';
-      toast(context, success ? 'Deleted $name' : '${r['output'] ?? 'Delete failed'}', error: !success);
-      if (success) _load(_path);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final canOp = Api.I.isOperator;
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          FilledButton.tonalIcon(
-            onPressed: widget.online && !_loading && !_busy ? () => _load('') : null,
-            icon: const Icon(Icons.home_outlined, size: 18),
-            label: const Text('Roots'),
-          ),
-          OutlinedButton.icon(
-            onPressed: widget.online && !_loading && !_busy && _parent != null ? () => _load(_parent!) : null,
-            icon: const Icon(Icons.arrow_upward_rounded, size: 18),
-            label: const Text('Up'),
-          ),
-          OutlinedButton.icon(
-            onPressed: widget.online && !_loading && !_busy ? () => _load(_path) : null,
-            icon: _loading
-                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.refresh, size: 18),
-            label: const Text('Refresh'),
-          ),
-          if (canOp)
-            FilledButton.icon(
-              onPressed: widget.online && !_busy && _path.isNotEmpty ? _upload : null,
-              icon: _busy
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.upload_file_rounded, size: 18),
-              label: const Text('Upload file'),
-            ),
-          if (canOp)
-            OutlinedButton.icon(
-              onPressed: widget.online && !_busy && _path.isNotEmpty ? _mkdir : null,
-              icon: const Icon(Icons.create_new_folder_outlined, size: 18),
-              label: const Text('New folder'),
-            ),
-        ]),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-        child: Row(children: [
-          Icon(Icons.folder_open_rounded, size: 16, color: context.cs.onSurfaceVariant),
-          const SizedBox(width: 6),
-          Expanded(
-            child: SelectableText(
-              _path.isEmpty ? 'Roots / Quick folders' : _path,
-              style: context.mono(size: 12),
-            ),
-          ),
-          if (_truncated)
-            Text('Showing first 500', style: TextStyle(fontSize: 11, color: context.cs.onSurfaceVariant)),
-        ]),
-      ),
-      Expanded(
-        child: _error != null
-            ? EmptyState(Icons.error_outline, _error!)
-            : _entries == null
-                ? EmptyState(Icons.folder_outlined, widget.online ? 'Tap Roots or Refresh to browse device files.' : 'Device is offline.')
-                : _entries!.isEmpty
-                    ? const EmptyState(Icons.folder_open_outlined, 'This folder is empty.')
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        itemCount: _entries!.length,
-                        itemBuilder: (_, i) {
-                          final e = _entries![i];
-                          final isDir = e['isDir'] == true;
-                          final size = (e['size'] as num?)?.toInt() ?? 0;
-                          final mod = (e['modifiedAt'] as num?)?.toInt() ?? 0;
-                          final subtitleParts = <String>[
-                            if (!isDir) fmtBytes(size),
-                            if (mod > 0) fmtTime(DateTime.fromMillisecondsSinceEpoch(mod).toIso8601String()),
-                          ];
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            child: ListTile(
-                              dense: true,
-                              leading: Icon(
-                                isDir ? Icons.folder_rounded : Icons.insert_drive_file_outlined,
-                                color: isDir ? context.pal.warning : context.cs.onSurfaceVariant,
-                              ),
-                              title: Text('${e['name']}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                              subtitle: subtitleParts.isEmpty ? null : Text(subtitleParts.join(' · ')),
-                              onTap: isDir && widget.online && !_busy ? () => _load('${e['path']}') : null,
-                              trailing: canOp
-                                  ? Row(mainAxisSize: MainAxisSize.min, children: [
-                                      if (!isDir)
-                                        IconButton(
-                                          tooltip: 'Download',
-                                          icon: const Icon(Icons.download_rounded),
-                                          onPressed: widget.online && !_busy ? () => _download(e) : null,
-                                        ),
-                                      if (_path.isNotEmpty)
-                                        IconButton(
-                                          tooltip: 'Delete',
-                                          icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
-                                          onPressed: widget.online && !_busy ? () => _delete(e) : null,
-                                        ),
-                                    ])
-                                  : null,
-                            ),
-                          );
-                        },
-                      ),
-      ),
-    ]);
-  }
-}
-
-// ------------------------------------------------------------------ apps
-
-class _AppsTab extends StatefulWidget {
-  final int deviceId;
-  final bool online;
-  const _AppsTab({required this.deviceId, required this.online});
-
-  @override
-  State<_AppsTab> createState() => _AppsTabState();
-}
-
-class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
-  List<dynamic>? _apps;
-  bool _loading = false;
-  bool _selecting = false;
-  final Set<String> _selected = {};
-  String _q = '';
-
-  @override
-  bool get wantKeepAlive => true;
-
-  final Map<String, Uint8List> _icons = {};
-
-  Widget _appIcon(Map a) {
-    final b64 = a['icon'];
-    if (b64 is String && b64.isNotEmpty) {
-      final bytes = _icons.putIfAbsent('${a['appKey']}', () => base64Decode(b64));
-      return ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(bytes, width: 36, height: 36, gaplessPlayback: true));
-    }
-    return const Icon(Icons.inventory_2_outlined);
-  }
-
-  Future<void> _load() async {
-    setState(() => _loading = true);
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'list_apps', {}, 60));
-    if (!mounted) return;
-    setState(() {
-      _loading = false;
-      if (r != null && r['status'] == 'OK') {
-        _apps = jsonDecode(r['output']) as List;
-        _selected.removeWhere((k) => !_apps!.any((a) => a['appKey'] == k));
-      } else if (r != null) {
-        toast(context, 'Failed: ${r['output']}', error: true);
-      }
-    });
-  }
-
-  Future<void> _install() async {
-    final raw = await guard(context, () => Api.I.get('/api/catalog'));
-    if (raw == null || !mounted) return;
-    final catalog = (raw as List).where((i) => (i['platform'] ?? 'windows').toString().toLowerCase() == 'windows').toList();
-    if (catalog.isEmpty) {
-      toast(context, 'No approved packages in Software Catalog yet.', error: true);
-      return;
-    }
-    final item = await showDialog<Map>(
-      context: context,
-      builder: (c) => SimpleDialog(
-        title: const Text('Install app from catalog'),
+  Widget _factColumn(BuildContext context, List<(String, String)> items) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (final i in catalog)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, i),
-              child: ListTile(
-                title: Text(i['name']),
-                subtitle: Text('${i['wingetId'] ?? ''} · ${i['category'] ?? ''}'),
-              ),
+          for (final item in items)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3.5),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SizedBox(
+                  width: 82,
+                  child: Text(item.$1, style: context.tt.bodySmall?.copyWith(color: context.cs.onSurfaceVariant)),
+                ),
+                Expanded(
+                  child: SelectableText(
+                    item.$2,
+                    maxLines: 1,
+                    style: context.tt.bodySmall?.copyWith(color: context.cs.onSurface, fontWeight: FontWeight.w500),
+                  ),
+                ),
+              ]),
             ),
         ],
-      ),
-    );
-    if (item == null || !mounted) return;
-    final how = 'Install ${item['name']} silently via winget on this PC? This can take several minutes.';
-    if (!await confirm(context, 'Install ${item['name']}', how)) return;
-    if (!mounted) return;
-    toast(context, 'Installing ${item['name']}... (you can leave this page)');
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'install_app', {'catalogId': item['id']}, 120));
-    if (r != null && mounted) {
-      toast(context, r['status'] == 'SENT' ? 'Still installing — check the Commands tab later.' : '${r['status']}: ${r['output']}',
-          error: r['status'] == 'FAILED');
-      if (r['status'] == 'OK') _load();
-    }
-  }
+      );
 
-  Future<void> _uninstall(Map app) async {
-    final warn = app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.';
-    if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this PC?$warn',
-        danger: true, ok: 'Uninstall')) {
-      return;
-    }
-    if (!mounted) return;
-    toast(context, 'Uninstalling ${app['name']}...');
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'uninstall_app', {'appKey': app['appKey']}, 120));
-    if (r != null && mounted) {
-      toast(context, '${r['status']}: ${r['output'] ?? ''}', error: r['status'] == 'FAILED');
-      if (r['status'] == 'OK') _load();
-    }
-  }
-
-  Future<void> _batchUninstall() async {
-    if (_selected.isEmpty) return;
-    final count = _selected.length;
-    const note = 'Apps without quiet uninstallers may show prompts.';
-    if (!await confirm(
-      context,
-      'Batch uninstall ($count apps)',
-      'Uninstall $count selected application(s) from this PC?\n\n$note',
-      danger: true,
-      ok: 'Uninstall $count',
-    )) {
-      return;
-    }
-    if (!mounted) return;
-    toast(context, 'Running batch uninstall for $count app(s)...');
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'batch_uninstall', {'appKeys': _selected.toList()}, 120));
-    if (r != null && mounted) {
-      String msg = '${r['status']}: ${r['output'] ?? ''}';
-      try {
-        final summary = jsonDecode(r['output'] ?? '{}');
-        if (summary is Map && summary.containsKey('succeeded')) {
-          msg = 'Batch uninstall: ${summary['succeeded']} succeeded, ${summary['failed']} failed';
-        }
-      } catch (_) {}
-      toast(context, msg, error: r['status'] == 'FAILED');
-      setState(() {
-        _selecting = false;
-        _selected.clear();
-      });
-      _load();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final apps = (_apps ?? []).where((a) => _q.isEmpty || '${a['name']} ${a['publisher']}'.toLowerCase().contains(_q)).toList();
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.all(12),
-        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          FilledButton.tonalIcon(
-            onPressed: widget.online && !_loading ? _load : null,
-            icon: _loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
-            label: Text(_apps == null ? 'Scan installed apps' : 'Rescan'),
+  Widget _tamperRow(BuildContext context, bool tamperOn) => Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Row(children: [
+          SizedBox(
+            width: 82,
+            child: Text('Tamper lock', style: context.tt.bodySmall?.copyWith(color: context.cs.onSurfaceVariant)),
           ),
-          if (Api.I.isAdmin)
-            FilledButton.icon(onPressed: widget.online ? _install : null, icon: const Icon(Icons.download), label: const Text('Install software')),
-          if (Api.I.isAdmin && _apps != null && _apps!.isNotEmpty)
-            OutlinedButton.icon(
-              onPressed: widget.online ? () => setState(() { _selecting = !_selecting; if (!_selecting) _selected.clear(); }) : null,
-              icon: Icon(_selecting ? Icons.close : Icons.checklist_rounded),
-              label: Text(_selecting ? 'Cancel select' : 'Batch delete'),
-            ),
-          if (_selecting && apps.isNotEmpty) ...[
-            TextButton(
-              onPressed: () => setState(() => _selected.addAll(apps.map((a) => a['appKey'].toString()))),
-              child: const Text('Select all'),
-            ),
-            if (_selected.isNotEmpty)
-              AppButton(
-                'Uninstall (${_selected.length})',
-                icon: Icons.delete_sweep_rounded,
-                variant: BtnVariant.destructive,
-                onPressed: widget.online ? _batchUninstall : null,
-              ),
-          ],
-          if (_apps != null)
-            SizedBox(
-              width: 240,
-              child: TextField(
-                decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: 'Filter ${_apps!.length} apps'),
-                onChanged: (v) => setState(() => _q = v.toLowerCase()),
-              ),
-            ),
+          AppBadge(
+            tamperOn ? 'Protected' : 'Off',
+            tone: tamperOn ? BadgeTone.success : BadgeTone.neutral,
+            icon: tamperOn ? Icons.verified_user_outlined : Icons.lock_open_outlined,
+          ),
         ]),
-      ),
-      Expanded(
-        child: _apps == null
-            ? EmptyState(Icons.apps, 'Scan the PC to list installed applications\n(from the Windows registry).')
-            : ListView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                itemCount: apps.length,
-                itemBuilder: (_, i) {
-                  final a = apps[i];
-                  final key = a['appKey'].toString();
-                  final checked = _selected.contains(key);
-                  return Card(margin: const EdgeInsets.only(bottom: 6), child: ListTile(
-                    dense: true,
-                    onTap: _selecting
-                        ? () => setState(() {
-                              if (checked) {
-                                _selected.remove(key);
-                              } else {
-                                _selected.add(key);
-                              }
-                            })
-                        : null,
-                    leading: _selecting
-                        ? Checkbox(
-                            value: checked,
-                            onChanged: (v) => setState(() {
-                              if (v == true) {
-                                _selected.add(key);
-                              } else {
-                                _selected.remove(key);
-                              }
-                            }),
-                          )
-                        : _appIcon(a),
-                    title: Text('${a['name']}'),
-                    subtitle: Text([a['version'], a['publisher'], a['scope']].where((e) => e != null).join(' · ')),
-                    trailing: _selecting
-                        ? null
-                        : Row(mainAxisSize: MainAxisSize.min, children: [
-                            if (Api.I.isAdmin)
-                              IconButton(
-                                tooltip: 'Uninstall',
-                                icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger),
-                                onPressed: widget.online ? () => _uninstall(a) : null,
-                              ),
-                          ]),
-                  ));
-                },
-              ),
-      ),
-    ]);
-  }
+      );
 }
 
 // ------------------------------------------------------------------ processes
@@ -885,13 +677,21 @@ class _ProcessesTab extends StatefulWidget {
 class _ProcessesTabState extends State<_ProcessesTab> with AutomaticKeepAliveClientMixin {
   List<dynamic>? _procs;
   bool _loading = false;
+  String _q = '';
+  String _sort = 'mem';
 
   @override
   bool get wantKeepAlive => true;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.online) _load();
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'list_processes', {'limit': 100}));
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'list_processes', {'limit': 150}));
     if (!mounted) return;
     setState(() {
       _loading = false;
@@ -915,35 +715,113 @@ class _ProcessesTabState extends State<_ProcessesTab> with AutomaticKeepAliveCli
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return Column(children: [
+    final filtered = (_procs ?? const [])
+        .where((p) => _q.isEmpty || '${p['name']} ${p['pid']} ${p['user'] ?? ''}'.toLowerCase().contains(_q))
+        .toList();
+    filtered.sort((a, b) {
+      switch (_sort) {
+        case 'name':
+          return '${a['name']}'.toLowerCase().compareTo('${b['name']}'.toLowerCase());
+        case 'pid':
+          return ((a['pid'] ?? 0) as num).compareTo((b['pid'] ?? 0) as num);
+        default:
+          return ((b['memoryMb'] ?? 0) as num).compareTo((a['memoryMb'] ?? 0) as num);
+      }
+    });
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
-        padding: const EdgeInsets.all(12),
-        child: Row(children: [
-          FilledButton.tonalIcon(
-            onPressed: widget.online && !_loading ? _load : null,
-            icon: _loading ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.refresh),
-            label: const Text('Load processes'),
-          ),
-        ]),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+        child: AppCard(
+          padding: const EdgeInsets.all(12),
+          child: Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            AppButton(
+              _procs == null ? 'Load processes' : 'Refresh',
+              icon: Icons.refresh_rounded,
+              variant: BtnVariant.secondary,
+              compact: true,
+              busy: _loading,
+              onPressed: widget.online && !_loading ? _load : null,
+            ),
+            SizedBox(
+              width: 220,
+              child: TextField(
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search_rounded, size: 18),
+                  hintText: 'Filter by name, PID or user',
+                  isDense: true,
+                ),
+                onChanged: (v) => setState(() => _q = v.trim().toLowerCase()),
+              ),
+            ),
+            DropdownButton<String>(
+              value: _sort,
+              underline: const SizedBox.shrink(),
+              items: const [
+                DropdownMenuItem(value: 'mem', child: Text('Sort: memory')),
+                DropdownMenuItem(value: 'name', child: Text('Sort: name')),
+                DropdownMenuItem(value: 'pid', child: Text('Sort: PID')),
+              ],
+              onChanged: (v) => setState(() => _sort = v ?? 'mem'),
+            ),
+            if (_procs != null) AppBadge('${filtered.length} of ${_procs!.length}'),
+          ]),
+        ),
       ),
       Expanded(
-        child: _procs == null
-            ? const EmptyState(Icons.memory, 'Load the running processes (top 100 by memory).')
-            : ListView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                itemCount: _procs!.length,
-                itemBuilder: (_, i) {
-                  final p = _procs![i];
-                  return Card(margin: const EdgeInsets.only(bottom: 6), child: ListTile(
-                    dense: true,
-                    title: Text('${p['name']}'),
-                    subtitle: Text('PID ${p['pid']} · ${p['memoryMb']} MB · ${p['user'] ?? ''}'),
-                    trailing: Api.I.isOperator
-                        ? IconButton(icon: Icon(Icons.close_rounded, color: context.pal.danger), tooltip: 'End process', onPressed: () => _kill(p))
-                        : null,
-                  ));
-                },
-              ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Container(
+            decoration: BoxDecoration(
+              color: context.cs.surface,
+              borderRadius: BorderRadius.circular(Radii.lg),
+              border: Border.all(color: context.line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: _procs == null
+                ? (_loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : EmptyState(
+                        Icons.memory_rounded,
+                        widget.online ? 'Tap Load processes to inspect running tasks.' : 'Device is offline.',
+                      ))
+                : filtered.isEmpty
+                    ? const EmptyState(Icons.search_off_rounded, 'No process matches this filter.')
+                    : ListView.separated(
+                        padding: EdgeInsets.zero,
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, _) => Divider(height: 1, color: context.line),
+                        itemBuilder: (_, i) {
+                          final p = filtered[i];
+                          final mem = (p['memoryMb'] as num?)?.toInt() ?? 0;
+                          final user = '${p['user'] ?? ''}'.trim();
+                          return ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                            leading: const IconTile(Icons.memory_rounded, size: 32),
+                            title: Text('${p['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: context.tt.titleSmall),
+                            subtitle: Text(
+                              'PID ${p['pid']}${user.isNotEmpty ? ' · $user' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.tt.bodySmall,
+                            ),
+                            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                              AppBadge('$mem MB', tone: mem >= 500 ? BadgeTone.warning : BadgeTone.neutral),
+                              if (Api.I.isOperator) ...[
+                                const SizedBox(width: 4),
+                                IconButton(
+                                  icon: Icon(Icons.close_rounded, color: context.pal.danger, size: 20),
+                                  tooltip: 'End process',
+                                  onPressed: widget.online ? () => _kill(p) : null,
+                                ),
+                              ],
+                            ]),
+                          );
+                        },
+                      ),
+          ),
+        ),
       ),
     ]);
   }
@@ -959,48 +837,122 @@ class _HistoryTab extends StatefulWidget {
   State<_HistoryTab> createState() => _HistoryTabState();
 }
 
-class _HistoryTabState extends State<_HistoryTab> {
+class _HistoryTabState extends State<_HistoryTab> with AutomaticKeepAliveClientMixin {
   late Future<dynamic> _f = Api.I.get('/api/devices/${widget.deviceId}/commands');
+  String _filter = 'ALL';
+
+  @override
+  bool get wantKeepAlive => true;
+
+  Future<void> _reload() async {
+    final next = Api.I.get('/api/devices/${widget.deviceId}/commands');
+    setState(() => _f = next);
+    await next;
+  }
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () async {
-        setState(() => _f = Api.I.get('/api/devices/${widget.deviceId}/commands'));
-        await _f;
+    super.build(context);
+    return FutureBuilder(
+      future: _f,
+      builder: (_, s) {
+        final raw = s.data is List ? (s.data as List) : const [];
+        final filtered = _filter == 'ALL'
+            ? raw
+            : raw.where((c) => '${c['status']}'.toUpperCase() == _filter).toList();
+
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+            child: AppCard(
+              padding: const EdgeInsets.all(12),
+              child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                AppButton('Refresh', icon: Icons.refresh_rounded, variant: BtnVariant.secondary, compact: true, onPressed: _reload),
+                for (final f in [('ALL', 'All'), ('OK', 'OK'), ('FAILED', 'Failed')])
+                  ChoiceChip(
+                    label: Text(f.$2),
+                    selected: _filter == f.$1,
+                    onSelected: (_) => setState(() => _filter = f.$1),
+                  ),
+                if (s.hasData) AppBadge('${filtered.length} of ${raw.length}'),
+              ]),
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: context.cs.surface,
+                  borderRadius: BorderRadius.circular(Radii.lg),
+                  border: Border.all(color: context.line),
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: s.hasError
+                    ? EmptyState(Icons.error_outline, '${s.error}')
+                    : !s.hasData
+                        ? const Center(child: CircularProgressIndicator())
+                        : raw.isEmpty
+                            ? const EmptyState(Icons.history_rounded, 'No commands sent yet.')
+                            : filtered.isEmpty
+                                ? const EmptyState(Icons.filter_list_off_rounded, 'No commands match this status.')
+                                : RefreshIndicator(
+                                    onRefresh: _reload,
+                                    child: ListView.separated(
+                                      padding: EdgeInsets.zero,
+                                      itemCount: filtered.length,
+                                      separatorBuilder: (_, _) => Divider(height: 1, color: context.line),
+                                      itemBuilder: (_, i) {
+                                        final c = filtered[i];
+                                        final out = (c['output'] ?? '').toString();
+                                        final args = (c['argsJson'] ?? '').toString();
+                                        final hasArgs = args.isNotEmpty && args != '{}';
+                                        return ExpansionTile(
+                                          shape: const Border(),
+                                          collapsedShape: const Border(),
+                                          tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                                          leading: StatusChip(c['status']),
+                                          title: Row(children: [
+                                            Text('${c['action']}', style: context.tt.titleSmall),
+                                            if (hasArgs) ...[
+                                              const SizedBox(width: 8),
+                                              Expanded(
+                                                child: Text(
+                                                  args,
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: context.mono(size: 11.5).copyWith(color: context.cs.onSurfaceVariant),
+                                                ),
+                                              ),
+                                            ],
+                                          ]),
+                                          subtitle: Text('${c['requestedBy']} · ${fmtTime(c['createdAt'])}', style: context.tt.bodySmall),
+                                          children: [
+                                            if (out.isNotEmpty)
+                                              Container(
+                                                width: double.infinity,
+                                                margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                                                padding: const EdgeInsets.all(10),
+                                                decoration: BoxDecoration(
+                                                  color: context.cs.surfaceContainer,
+                                                  borderRadius: BorderRadius.circular(Radii.md),
+                                                  border: Border.all(color: context.line),
+                                                ),
+                                                child: SelectableText(
+                                                  out.length > 4000 ? '${out.substring(0, 4000)}…' : out,
+                                                  style: context.mono(size: 12),
+                                                ),
+                                              ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  ),
+              ),
+            ),
+          ),
+        ]);
       },
-      child: FutureBuilder(
-        future: _f,
-        builder: (_, s) {
-          if (s.hasError) return ListView(children: [EmptyState(Icons.error_outline, '${s.error}')]);
-          if (!s.hasData) return const Center(child: CircularProgressIndicator());
-          final l = s.data as List;
-          if (l.isEmpty) return ListView(children: const [EmptyState(Icons.history, 'No commands yet.')]);
-          return ListView.builder(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-            itemCount: l.length,
-            itemBuilder: (_, i) {
-              final c = l[i];
-              final out = (c['output'] ?? '').toString();
-              return Card(clipBehavior: Clip.antiAlias, margin: const EdgeInsets.only(bottom: 6), child: ExpansionTile(
-                shape: const Border(),
-                collapsedShape: const Border(),
-                leading: StatusChip(c['status']),
-                title: Text('${c['action']}  ${c['argsJson'] == '{}' ? '' : c['argsJson']}'),
-                subtitle: Text('${c['requestedBy']} · ${fmtTime(c['createdAt'])}'),
-                children: [
-                  if (out.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: SelectableText(out.length > 4000 ? '${out.substring(0, 4000)}…' : out,
-                          style: context.mono(size: 12)),
-                    ),
-                ],
-              ));
-            },
-          );
-        },
-      ),
     );
   }
 }

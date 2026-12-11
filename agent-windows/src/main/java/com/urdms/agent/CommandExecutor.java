@@ -67,9 +67,9 @@ public final class CommandExecutor {
                 SwingUtilities.invokeLater(() -> showMessage(from, text));
                 yield "Message shown";
             }
-            case "restart" -> exec(30, "shutdown", "/r", "/t", String.valueOf(a.path("delaySeconds").asInt(30)),
+            case "restart" -> exec(15, "shutdown", "/r", "/f", "/t", String.valueOf(Math.max(0, a.path("delaySeconds").asInt(0))),
                     "/c", "Restart requested by the lab administrator.");
-            case "shutdown" -> exec(30, "shutdown", "/s", "/t", String.valueOf(a.path("delaySeconds").asInt(30)),
+            case "shutdown" -> exec(15, "shutdown", "/s", "/f", "/t", String.valueOf(Math.max(0, a.path("delaySeconds").asInt(0))),
                     "/c", "Shutdown requested by the lab administrator.");
             case "logoff" -> exec(30, "shutdown", "/l");
             case "cancel_shutdown" -> exec(30, "shutdown", "/a");

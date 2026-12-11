@@ -270,11 +270,30 @@ public final class InstalledApps {
         return null;
     }
 
+    private static java.nio.file.Path safePath(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String s = raw.replace("\"", "").trim();
+        if (s.isEmpty()) return null;
+        String low = s.toLowerCase(Locale.ROOT);
+        if (low.startsWith("shell:") || low.startsWith("http:") || low.startsWith("https:") || low.startsWith("ms-")) {
+            return null;
+        }
+        try {
+            return java.nio.file.Path.of(s);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /** Executable (or Start-menu shortcut) that starts this app, or null when none can be found. */
     public static String launchTarget(App a) {
         if (a.isStore()) return "shell:AppsFolder\\" + a.appId();
         String hit = TARGETS.get(a.key());
-        if (hit != null && (hit.isEmpty() || java.nio.file.Files.exists(java.nio.file.Path.of(hit)))) return hit.isEmpty() ? null : hit;
+        if (hit != null) {
+            if (hit.isEmpty()) return null;
+            java.nio.file.Path hp = safePath(hit);
+            if (hp != null && java.nio.file.Files.exists(hp)) return hit;
+        }
         String t = findLaunchTarget(a);
         TARGETS.put(a.key(), t == null ? "" : t);
         return t;
@@ -282,11 +301,12 @@ public final class InstalledApps {
 
     private static String findLaunchTarget(App a) {
         String icon = iconFile(a);
+        java.nio.file.Path iconPath = safePath(icon);
         if (icon != null && icon.toLowerCase(Locale.ROOT).endsWith(".exe") && !icon.toLowerCase(Locale.ROOT).contains("unins")
-                && java.nio.file.Files.isRegularFile(java.nio.file.Path.of(icon))) return icon;
-        String loc = a.installLocation();
-        if (loc != null && !loc.isBlank()) {
-            try (var ds = java.nio.file.Files.newDirectoryStream(java.nio.file.Path.of(loc.replace("\"", "")), "*.exe")) {
+                && iconPath != null && java.nio.file.Files.isRegularFile(iconPath)) return iconPath.toString();
+        java.nio.file.Path locDir = safePath(a.installLocation());
+        if (locDir != null) {
+            try (var ds = java.nio.file.Files.newDirectoryStream(locDir, "*.exe")) {
                 String want = a.name().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
                 java.nio.file.Path best = null; long bestSize = -1;
                 for (java.nio.file.Path p : ds) {
@@ -303,8 +323,9 @@ public final class InstalledApps {
         String nameLow = a.name().toLowerCase(Locale.ROOT);
         String pd = System.getenv("ProgramData"), ad = System.getenv("APPDATA");
         for (String root : new String[]{pd == null ? null : pd + "\\Microsoft\\Windows\\Start Menu\\Programs", ad == null ? null : ad + "\\Microsoft\\Windows\\Start Menu\\Programs"}) {
-            if (root == null) continue;
-            try (var w = java.nio.file.Files.walk(java.nio.file.Path.of(root), 3)) {
+            java.nio.file.Path rootDir = safePath(root);
+            if (rootDir == null) continue;
+            try (var w = java.nio.file.Files.walk(rootDir, 3)) {
                 var hit = w.filter(p -> {
                     String f = p.getFileName().toString().toLowerCase(Locale.ROOT);
                     return f.endsWith(".lnk") && (f.replace(".lnk", "").equals(nameLow) || nameLow.startsWith(f.replace(".lnk", "")) && f.length() > 8);
@@ -317,40 +338,43 @@ public final class InstalledApps {
 
     /** Best-effort main executable file name (e.g. Code.exe, idea64.exe) for Exam mode allowlists. */
     public static String exeName(App a) {
-        String t = launchTarget(a);
-        if (t != null && t.toLowerCase(Locale.ROOT).endsWith(".exe")) {
-            String fn = java.nio.file.Path.of(t).getFileName().toString();
-            String low = fn.toLowerCase(Locale.ROOT);
-            if (!low.contains("unins") && !low.contains("setup") && !low.contains("crash")) return fn;
-        }
-        String icon = iconFile(a);
-        if (icon != null && icon.toLowerCase(Locale.ROOT).endsWith(".exe")) {
-            String fn = java.nio.file.Path.of(icon).getFileName().toString();
-            String low = fn.toLowerCase(Locale.ROOT);
-            if (!low.contains("unins") && !low.contains("setup") && !low.contains("crash")) return fn;
-        }
-        String loc = a.installLocation();
-        if (loc != null && !loc.isBlank()) {
-            java.nio.file.Path base = java.nio.file.Path.of(loc.replace("\"", "").trim());
-            String want = a.name().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-            java.nio.file.Path best = null;
-            long bestScore = -1;
-            for (java.nio.file.Path dir : new java.nio.file.Path[]{base, base.resolve("bin")}) {
-                if (!java.nio.file.Files.isDirectory(dir)) continue;
-                try (var ds = java.nio.file.Files.newDirectoryStream(dir, "*.exe")) {
-                    for (java.nio.file.Path p : ds) {
-                        String fn = p.getFileName().toString().toLowerCase(Locale.ROOT);
-                        if (fn.contains("unins") || fn.contains("setup") || fn.contains("update") || fn.contains("crash")
-                                || fn.contains("helper") || fn.contains("elevat") || fn.contains("reporter")) continue;
-                        String stem = fn.replaceAll("\\.exe$", "").replaceAll("[^a-z0-9]", "");
-                        long score = java.nio.file.Files.size(p)
-                                + (want.contains(stem) || (!stem.isEmpty() && stem.contains(want)) ? (1L << 40) : 0);
-                        if (score > bestScore) { bestScore = score; best = p; }
-                    }
-                } catch (Exception ignored) { }
+        try {
+            String t = launchTarget(a);
+            java.nio.file.Path tp = safePath(t);
+            if (tp != null && t.toLowerCase(Locale.ROOT).endsWith(".exe")) {
+                String fn = tp.getFileName().toString();
+                String low = fn.toLowerCase(Locale.ROOT);
+                if (!low.contains("unins") && !low.contains("setup") && !low.contains("crash")) return fn;
             }
-            if (best != null) return best.getFileName().toString();
-        }
+            String icon = iconFile(a);
+            java.nio.file.Path ip = safePath(icon);
+            if (ip != null && icon.toLowerCase(Locale.ROOT).endsWith(".exe")) {
+                String fn = ip.getFileName().toString();
+                String low = fn.toLowerCase(Locale.ROOT);
+                if (!low.contains("unins") && !low.contains("setup") && !low.contains("crash")) return fn;
+            }
+            java.nio.file.Path base = safePath(a.installLocation());
+            if (base != null) {
+                String want = a.name().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+                java.nio.file.Path best = null;
+                long bestScore = -1;
+                for (java.nio.file.Path dir : new java.nio.file.Path[]{base, base.resolve("bin")}) {
+                    if (!java.nio.file.Files.isDirectory(dir)) continue;
+                    try (var ds = java.nio.file.Files.newDirectoryStream(dir, "*.exe")) {
+                        for (java.nio.file.Path p : ds) {
+                            String fn = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                            if (fn.contains("unins") || fn.contains("setup") || fn.contains("update") || fn.contains("crash")
+                                    || fn.contains("helper") || fn.contains("elevat") || fn.contains("reporter")) continue;
+                            String stem = fn.replaceAll("\\.exe$", "").replaceAll("[^a-z0-9]", "");
+                            long score = java.nio.file.Files.size(p)
+                                    + (want.contains(stem) || (!stem.isEmpty() && stem.contains(want)) ? (1L << 40) : 0);
+                            if (score > bestScore) { bestScore = score; best = p; }
+                        }
+                    } catch (Exception ignored) { }
+                }
+                if (best != null) return best.getFileName().toString();
+            }
+        } catch (Exception ignored) { }
         return null;
     }
 

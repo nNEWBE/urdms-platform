@@ -1,6 +1,8 @@
 package com.urdms.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.sun.jna.Library;
+import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.User32;
@@ -27,8 +29,30 @@ public final class ExamEnforcer {
     /** Programs that belong to Windows itself and must never be killed; their extra windows are closed instead. */
     private static final Set<String> SHELL = Set.of("explorer.exe", "dwm.exe", "csrss.exe", "winlogon.exe", "services.exe", "svchost.exe", "searchhost.exe",
             "searchapp.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "textinputhost.exe", "ctfmon.exe", "sihost.exe", "taskhostw.exe",
-            "lockapp.exe", "runtimebroker.exe", "securityhealthsystray.exe", "fontdrvhost.exe", "widgets.exe", "consent.exe", "logonui.exe",
-            "applicationframehost.exe", "systemsettings.exe", "msedgewebview2.exe", "smartscreen.exe");
+            "lockapp.exe", "runtimebroker.exe", "securityhealthsystray.exe", "fontdrvhost.exe", "widgets.exe", "widgetservice.exe", "consent.exe", "logonui.exe",
+            "applicationframehost.exe", "systemsettings.exe", "msedgewebview2.exe", "smartscreen.exe", "pickerhost.exe", "shellhost.exe", "credentialuibroker.exe");
+    /** GPU, hardware and OS HUD/overlay helpers that auto-respawn if killed; ignore passive/transparent windows and close rather than kill if interactive. */
+    private static final Set<String> PASSIVE_OVERLAYS = Set.of("nvidia overlay.exe", "nvcontainer.exe", "nvsphelper64.exe", "nvdisplay.container.exe",
+            "nvidia share.exe", "nvshare.exe", "amdow.exe", "amddvr.exe", "radeonsoftware.exe", "igfxem.exe", "igfxtray.exe", "gamebar.exe",
+            "gamebarpresencewriter.exe", "crossdeviceresume.exe", "phoneexperiencehost.exe");
+
+    private interface Dwm extends Library {
+        Dwm I = init();
+        static Dwm init() {
+            try { return Native.load("dwmapi", Dwm.class); } catch (Throwable t) { return null; }
+        }
+        int DwmGetWindowAttribute(WinDef.HWND hwnd, int dwAttribute, IntByReference pvAttribute, int cbAttribute);
+    }
+
+    private static boolean isCloaked(WinDef.HWND hwnd) {
+        if (Dwm.I == null) return false;
+        try {
+            IntByReference ref = new IntByReference();
+            return Dwm.I.DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, ref, 4) == 0 && ref.getValue() != 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
     /** Always killed on sight (unless the admin explicitly allows them), visible window or not. */
     static final Set<String> ALWAYS_BLOCKED = Set.of("cmd.exe", "powershell.exe", "pwsh.exe", "powershell_ise.exe", "wt.exe", "windowsterminal.exe",
             "taskmgr.exe", "regedit.exe", "mmc.exe", "msconfig.exe", "wsl.exe", "bash.exe", "mstsc.exe", "msra.exe", "quickassist.exe", "control.exe",
@@ -59,8 +83,28 @@ public final class ExamEnforcer {
 
     public ExamEnforcer(JsonNode st, Reporter rep) {
         this.rep = rep;
-        for (JsonNode n : st.path("allowedApps")) allowed.add(norm(n.asText()));
-        for (JsonNode n : st.path("blockedApps")) extraBlocked.add(norm(n.asText()));
+        for (JsonNode n : st.path("allowedApps")) {
+            String exe = norm(n.asText());
+            if (!exe.isEmpty()) allowed.add(exe);
+        }
+        // Automatically allow non-URL executables configured under "launch" so they are never killed at startup.
+        for (JsonNode n : st.path("launch")) {
+            List<String> parts = SoftwareOps.splitArgs(n.asText());
+            if (!parts.isEmpty()) {
+                String first = parts.get(0).replace("\"", "").trim();
+                String low = first.toLowerCase(Locale.ROOT);
+                if (!first.isEmpty() && !low.startsWith("http://") && !low.startsWith("https://")) {
+                    String exe = norm(first);
+                    if (!exe.isEmpty()) allowed.add(exe);
+                }
+            }
+        }
+        for (JsonNode n : st.path("blockedApps")) {
+            String exe = norm(n.asText());
+            if (!exe.isEmpty()) extraBlocked.add(exe);
+        }
+        // Explicit admin allowlist always overrides default AI/block lists.
+        extraBlocked.removeAll(allowed);
         maxTabs = st.path("maxTabs").asInt(0);
         kiosk = st.path("kiosk").asBoolean(true) && !allowed.isEmpty();
         hideTaskbar = st.path("hideTaskbar").asBoolean(true);
@@ -117,7 +161,31 @@ public final class ExamEnforcer {
         return false;
     }
 
-    private boolean isAllowed(String exe) { return allowed.contains(exe) && !extraBlocked.contains(exe); }
+    private boolean isAllowed(String exe) { return allowed.contains(exe); }
+
+    /**
+     * True when [pid] was spawned by an explicitly allowed app (e.g. IDE language server, helper dialog, or run child)
+     * without crossing back up into Windows shell launchers like explorer.exe.
+     */
+    private boolean isDescendantOfAllowed(long pid) {
+        if (allowed.isEmpty()) return false;
+        Optional<ProcessHandle> cur = ProcessHandle.of(pid);
+        for (int depth = 0; depth < 12 && cur.isPresent(); depth++) {
+            Optional<ProcessHandle> par = cur.get().parent();
+            if (par.isEmpty()) return false;
+            String pexe = par.get().info().command().map(ExamEnforcer::norm).orElse("");
+            if (pexe.isEmpty()) pexe = norm(SystemInfo.processName((int) par.get().pid()));
+            if (SHELL.contains(pexe) || pexe.equals("wininit.exe") || pexe.equals("cmd.exe")) return false;
+            if (allowed.contains(pexe)) return true;
+            cur = par;
+        }
+        return false;
+    }
+
+    private boolean isBlockedExe(String exe) {
+        if (allowed.contains(exe)) return false;
+        return ALWAYS_BLOCKED.contains(exe) || extraBlocked.contains(exe);
+    }
 
     private boolean isOwn(long pid) {
         if (pid == ownPid) return true;
@@ -138,7 +206,12 @@ public final class ExamEnforcer {
         User32 u = User32.INSTANCE;
         u.EnumWindows((hwnd, data) -> {
             try {
-                if (!u.IsWindowVisible(hwnd)) return true;
+                if (!u.IsWindowVisible(hwnd) || isCloaked(hwnd)) return true;
+                int ex = u.GetWindowLong(hwnd, WinUser.GWL_EXSTYLE);
+                // Ignore transparent click-through HUD/overlay windows (e.g. idle GeForce Overlay, FPS/notification layers).
+                if ((ex & 0x00000020 /* WS_EX_TRANSPARENT */) != 0 && (ex & (0x08000000 /* WS_EX_NOACTIVATE */ | 0x00000080 /* WS_EX_TOOLWINDOW */)) != 0) {
+                    return true;
+                }
                 char[] t = new char[256], c = new char[128];
                 int tl = u.GetWindowText(hwnd, t, t.length);
                 int cl = u.GetClassName(hwnd, c, c.length);
@@ -149,7 +222,12 @@ public final class ExamEnforcer {
                 if (title.isEmpty() && (w < 200 || h < 200)) return true;
                 IntByReference pid = new IntByReference();
                 u.GetWindowThreadProcessId(hwnd, pid);
-                out.add(new Win(hwnd, pid.getValue() & 0xFFFFFFFFL, SystemInfo.processName(pid.getValue()).toLowerCase(Locale.ROOT), title,
+                String exe = SystemInfo.processName(pid.getValue()).toLowerCase(Locale.ROOT);
+                // Skip non-activating background tool/overlay windows belonging to GPU/hardware services.
+                if (PASSIVE_OVERLAYS.contains(exe) && (ex & (0x08000000 /* WS_EX_NOACTIVATE */ | 0x00000080 /* WS_EX_TOOLWINDOW */)) != 0) {
+                    return true;
+                }
+                out.add(new Win(hwnd, pid.getValue() & 0xFFFFFFFFL, exe, title,
                         cl > 0 ? new String(c, 0, cl) : "", w, h));
             } catch (Throwable ignored) { }
             return true;
@@ -165,11 +243,14 @@ public final class ExamEnforcer {
         boolean fgAllowed = false;
         for (Win w : wins) {
             if (isOwn(w.pid)) continue;
+            if (!w.exe.endsWith(".exe")) continue;
             boolean shell = SHELL.contains(w.exe);
-            if (isAllowed(w.exe)) {
-                if (allowedMain == null || (long) w.w * w.h > (long) allowedMain.w * allowedMain.h) allowedMain = w;
+            boolean directAllow = isAllowed(w.exe);
+            boolean childAllow = !directAllow && !shell && !isBlockedExe(w.exe) && isDescendantOfAllowed(w.pid);
+            if (directAllow || childAllow) {
+                if (directAllow && (allowedMain == null || (long) w.w * w.h > (long) allowedMain.w * allowedMain.h)) allowedMain = w;
                 if (fg != null && fg.equals(w.hwnd)) fgAllowed = true;
-                if ((u.GetWindowLong(w.hwnd, WinUser.GWL_STYLE) & 0x20000000) != 0) {
+                if (directAllow && (u.GetWindowLong(w.hwnd, WinUser.GWL_STYLE) & 0x20000000) != 0) {
                     if (!limited("min" + w.pid, 3000)) rep.report("MINIMIZE_ATTEMPT", "low", w.exe + " was minimised and has been restored");
                     u.ShowWindow(w.hwnd, WinUser.SW_RESTORE);
                     u.ShowWindow(w.hwnd, WinUser.SW_MAXIMIZE);
@@ -177,10 +258,14 @@ public final class ExamEnforcer {
                 aiTitleCheck(w);
                 continue;
             }
+            if (PASSIVE_OVERLAYS.contains(w.exe)) {
+                u.PostMessage(w.hwnd, 0x0010 /* WM_CLOSE */, null, null);
+                continue;
+            }
             if (shell) {
-                // File Explorer windows, the Run dialog, Settings, etc.: close them, never kill the shell itself.
+                // File Explorer windows, the Run dialog, Settings, Pickers, etc.: close them, never kill the shell itself.
                 boolean explorerWindow = w.exe.equals("explorer.exe") && (w.cls.equals("CabinetWClass") || w.cls.equals("ExploreWClass") || w.cls.equals("#32770"));
-                boolean uwp = w.exe.equals("applicationframehost.exe") || w.exe.equals("systemsettings.exe");
+                boolean uwp = w.exe.equals("applicationframehost.exe") || w.exe.equals("systemsettings.exe") || w.exe.equals("pickerhost.exe") || w.exe.equals("shellhost.exe");
                 if ((explorerWindow || uwp) && !w.title.isEmpty() && !w.title.equals("Program Manager")) {
                     if (!limited("close" + w.title, 3000)) rep.report("APP_BLOCKED", "medium", "Closed " + (w.title.isEmpty() ? w.cls : w.title) + " (" + w.exe + ")");
                     u.PostMessage(w.hwnd, 0x0010 /* WM_CLOSE */, null, null);

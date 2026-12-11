@@ -68,13 +68,12 @@ public final class RemoteSession {
     private volatile String lastClipboard;
 
     // Voice call (control sessions only). The audio channel exists from the start so a call needs
-    // no renegotiation, but no microphone is attached - and so none is opened - until the person
-    // at this PC clicks "Allow microphone".
+    // no renegotiation; when the viewer turns voice on, the microphone is attached automatically
+    // in the background (with AEC) without showing a modal prompt on the PC.
     private final String viewer;
     private final Object voiceLock = new Object();
     private RTCRtpTransceiver audio;
     private AudioTrack micTrack;
-    private VoicePanel voicePanel;
     private boolean voiceOn;
     private boolean micOn;
 
@@ -366,7 +365,7 @@ public final class RemoteSession {
 
     // ------------------------------------------------------------------ voice call
 
-    /** The viewer started or ended a voice call. */
+    /** The viewer started or ended a voice call; activates the microphone silently in the background. */
     private void voice(boolean on) {
         synchronized (voiceLock) {
             if (audio == null) {
@@ -376,29 +375,16 @@ public final class RemoteSession {
             if (on == voiceOn) return;
             voiceOn = on;
             if (on) {
-                voicePanel = new VoicePanel(viewer, this::setMic);
-                voicePanel.ask();
-                send(Map.of("t", "voice", "state", "asking"));
-                Log.info("Session " + id + ": voice call started by " + viewer);
+                if (MediaDevices.getDefaultAudioCaptureDevice() != null) {
+                    setMicLocked(true);
+                }
+                send(Map.of("t", "voice", "state", micOn ? "mic_on" : "listen_only"));
+                Log.info("Session " + id + ": voice call started by " + viewer + " (mic=" + micOn + ")");
             } else {
                 setMicLocked(false);
-                if (voicePanel != null) voicePanel.close();
-                voicePanel = null;
                 send(Map.of("t", "voice", "state", "off"));
                 Log.info("Session " + id + ": voice call ended");
             }
-        }
-    }
-
-    /** The person at this PC chose whether the viewer may hear them. */
-    private void setMic(boolean on) {
-        synchronized (voiceLock) {
-            if (!voiceOn || closed) return;
-            setMicLocked(on);
-            if (voicePanel != null) {
-                if (micOn) voicePanel.showMicOn(); else voicePanel.showMicOff();
-            }
-            send(Map.of("t", "voice", "state", micOn ? "mic_on" : "listen_only"));
         }
     }
 
@@ -510,8 +496,6 @@ public final class RemoteSession {
         synchronized (voiceLock) {
             setMicLocked(false);
             voiceOn = false;
-            if (voicePanel != null) voicePanel.close();
-            voicePanel = null;
         }
         setSystemSound(false);
         if (fineTimer) {

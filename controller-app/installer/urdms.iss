@@ -77,54 +77,156 @@ begin
          or FileExists(ExpandConstant('{userappdata}\URDMS\agent.properties'));
 end;
 
-function PromptUninstallPassword(var Entered: String): Boolean;
+var
+  PwOkBtnRef: TNewButton;
+  PwEditRef: TNewEdit;
+  PwShowBoxRef: TNewCheckBox;
+  PwErrLblRef: TNewStaticText;
+
+procedure OnShowPwdToggle(Sender: TObject);
+begin
+  if PwShowBoxRef.Checked then
+    PwEditRef.PasswordChar := #0
+  else
+    PwEditRef.PasswordChar := '*';
+end;
+
+procedure OnPwdChange(Sender: TObject);
+begin
+  PwOkBtnRef.Enabled := Length(Trim(PwEditRef.Text)) > 0;
+end;
+
+function PromptUninstallPassword(var Entered: String; const ErrorMsg: String): Boolean;
 var
   Form: TSetupForm;
-  Lbl: TNewStaticText;
+  HeaderPanel, FooterSep: TPanel;
+  TitleLbl, SubLbl, FieldLbl, ErrLbl: TNewStaticText;
   Edit: TNewEdit;
+  ShowBox: TNewCheckBox;
   OkBtn, CancelBtn: TNewButton;
+  Pad, W, Y, BtnW, CancelW: Integer;
 begin
   Result := False;
-  Form := CreateCustomForm(ScaleX(380), ScaleY(148), False, True);
+  { CreateCustomForm already applies DPI scaling to its Width/Height arguments. }
+  Form := CreateCustomForm(430, 232, False, False);
   try
-    Form.Caption := 'URDMS - Administrator Password Required';
+    Form.Caption := 'URDMS — Administrator Password Required';
     Form.Position := poScreenCenter;
 
-    Lbl := TNewStaticText.Create(Form);
-    Lbl.Parent := Form;
-    Lbl.Left := ScaleX(16);
-    Lbl.Top := ScaleY(16);
-    Lbl.Width := ScaleX(348);
-    Lbl.WordWrap := True;
-    Lbl.Caption := 'Enter the administrator uninstall password set for this PC:';
+    Pad := ScaleX(20);
+    W := Form.ClientWidth - (Pad * 2);
+
+    HeaderPanel := TPanel.Create(Form);
+    HeaderPanel.Parent := Form;
+    HeaderPanel.Left := 0;
+    HeaderPanel.Top := 0;
+    HeaderPanel.Width := Form.ClientWidth;
+    HeaderPanel.Height := ScaleY(74);
+    HeaderPanel.BevelOuter := bvNone;
+    HeaderPanel.Color := clWindow;
+
+    TitleLbl := TNewStaticText.Create(Form);
+    TitleLbl.Parent := HeaderPanel;
+    TitleLbl.Left := Pad;
+    TitleLbl.Top := ScaleY(14);
+    TitleLbl.Width := W;
+    TitleLbl.Font.Style := [fsBold];
+    TitleLbl.Font.Size := 11;
+    TitleLbl.Caption := 'Protected Application — Admin Verification';
+
+    SubLbl := TNewStaticText.Create(Form);
+    SubLbl.Parent := HeaderPanel;
+    SubLbl.Left := Pad;
+    SubLbl.Top := ScaleY(38);
+    SubLbl.Width := W;
+    SubLbl.WordWrap := True;
+    SubLbl.Font.Color := clGrayText;
+    SubLbl.Caption := 'Enter the administrator uninstall password configured for this PC to proceed.';
+
+    Y := HeaderPanel.Top + HeaderPanel.Height + ScaleY(14);
+
+    FieldLbl := TNewStaticText.Create(Form);
+    FieldLbl.Parent := Form;
+    FieldLbl.Left := Pad;
+    FieldLbl.Top := Y;
+    FieldLbl.Width := W;
+    FieldLbl.Font.Style := [fsBold];
+    FieldLbl.Caption := 'Administrator password';
+    Y := Y + ScaleY(18);
 
     Edit := TNewEdit.Create(Form);
     Edit.Parent := Form;
-    Edit.Left := ScaleX(16);
-    Edit.Top := ScaleY(50);
-    Edit.Width := ScaleX(348);
+    Edit.Left := Pad;
+    Edit.Top := Y;
+    Edit.Width := W;
+    Edit.Height := ScaleY(24);
     Edit.PasswordChar := '*';
+    Y := Y + Edit.Height + ScaleY(8);
 
-    OkBtn := TNewButton.Create(Form);
-    OkBtn.Parent := Form;
-    OkBtn.Left := ScaleX(198);
-    OkBtn.Top := ScaleY(96);
-    OkBtn.Width := ScaleX(80);
-    OkBtn.Height := ScaleY(26);
-    OkBtn.Caption := 'Uninstall';
-    OkBtn.ModalResult := mrOk;
-    OkBtn.Default := True;
+    ShowBox := TNewCheckBox.Create(Form);
+    ShowBox.Parent := Form;
+    ShowBox.Left := Pad;
+    ShowBox.Top := Y;
+    ShowBox.Width := ScaleX(160);
+    ShowBox.Height := ScaleY(18);
+    ShowBox.Caption := 'Show password';
+    PwEditRef := Edit;
+    PwShowBoxRef := ShowBox;
+    ShowBox.OnClick := @OnShowPwdToggle;
+    Edit.OnChange := @OnPwdChange;
+    Y := Y + ShowBox.Height + ScaleY(6);
+
+    ErrLbl := TNewStaticText.Create(Form);
+    ErrLbl.Parent := Form;
+    ErrLbl.Left := Pad;
+    ErrLbl.Top := Y;
+    ErrLbl.Width := W;
+    ErrLbl.Font.Color := $002222C8;
+    ErrLbl.WordWrap := True;
+    ErrLbl.Visible := ErrorMsg <> '';
+    ErrLbl.Caption := ErrorMsg;
+    PwErrLblRef := ErrLbl;
+    if ErrorMsg <> '' then
+      Y := Y + ScaleY(20)
+    else
+      Y := Y + ScaleY(12);
+
+    FooterSep := TPanel.Create(Form);
+    FooterSep.Parent := Form;
+    FooterSep.Left := 0;
+    FooterSep.Top := Y;
+    FooterSep.Width := Form.ClientWidth;
+    FooterSep.Height := 1;
+    FooterSep.BevelOuter := bvNone;
+    FooterSep.Color := clBtnShadow;
+    Y := Y + ScaleY(12);
+
+    BtnW := ScaleX(104);
+    CancelW := ScaleX(88);
 
     CancelBtn := TNewButton.Create(Form);
     CancelBtn.Parent := Form;
-    CancelBtn.Left := ScaleX(284);
-    CancelBtn.Top := ScaleY(96);
-    CancelBtn.Width := ScaleX(80);
-    CancelBtn.Height := ScaleY(26);
+    CancelBtn.Width := CancelW;
+    CancelBtn.Height := ScaleY(28);
+    CancelBtn.Left := Form.ClientWidth - Pad - CancelW;
+    CancelBtn.Top := Y;
     CancelBtn.Caption := 'Cancel';
     CancelBtn.ModalResult := mrCancel;
     CancelBtn.Cancel := True;
 
+    OkBtn := TNewButton.Create(Form);
+    OkBtn.Parent := Form;
+    OkBtn.Width := BtnW;
+    OkBtn.Height := ScaleY(28);
+    OkBtn.Left := CancelBtn.Left - ScaleX(8) - BtnW;
+    OkBtn.Top := Y;
+    OkBtn.Caption := 'Uninstall';
+    OkBtn.ModalResult := mrOk;
+    OkBtn.Default := True;
+    OkBtn.Enabled := False;
+    PwOkBtnRef := OkBtn;
+
+    Form.ClientHeight := Y + CancelBtn.Height + ScaleY(16);
     Form.ActiveControl := Edit;
     if Form.ShowModal = mrOk then
     begin
@@ -138,7 +240,7 @@ end;
 
 function InitializeUninstall(): Boolean;
 var
-  JavaExe, AgentJar, PwFile, Pwd: String;
+  JavaExe, AgentJar, PwFile, Pwd, ErrMsg: String;
   Rc, Attempts: Integer;
 begin
   Result := True;
@@ -159,10 +261,11 @@ begin
     Exit;
   end;
 
+  ErrMsg := '';
   for Attempts := 1 to 5 do
   begin
     Pwd := '';
-    if not PromptUninstallPassword(Pwd) then
+    if not PromptUninstallPassword(Pwd, ErrMsg) then
     begin
       Result := False;
       Exit;
@@ -188,7 +291,10 @@ begin
       Result := False;
       Exit;
     end;
-    MsgBox('Incorrect administrator password. Uninstall blocked.', mbError, MB_OK);
+    if Attempts < 5 then
+      ErrMsg := 'Incorrect administrator password (' + IntToStr(5 - Attempts) + ' attempt(s) remaining).'
+    else
+      MsgBox('Incorrect administrator password. Uninstall blocked.', mbError, MB_OK);
   end;
   Result := False;
 end;

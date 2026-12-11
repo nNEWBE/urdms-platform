@@ -42,31 +42,28 @@ class _ExamPageState extends State<ExamPage> {
   final _scanQuery = TextEditingController();
 
   /// Map of canonical lowercased exe -> {exe, label} so UI chips show friendly names cleanly.
-  final Map<String, ({String exe, String label})> _allowed = {
-    'chrome.exe': (exe: 'chrome.exe', label: 'Chrome'),
-  };
+  final Map<String, ({String exe, String label})> _allowed = {};
   final List<String> _blockedSites = [];
   final Set<int> _picked = {};
   bool _blockAi = true;
   bool _fwIps = false;
   bool _starting = false;
 
-  // PC app scanner state
+  // PC app scanner & running process state
   int? _scanDeviceId;
   String? _scannedDeviceName;
   bool _scanning = false;
   List<Map<String, dynamic>>? _scannedApps;
+  List<String> _runningExes = [];
   Map<String, String> _tags = {};
   String _scanCat = 'All';
-
-  // Saved reusable exam profiles
-  List<Map<String, dynamic>> _profiles = [];
 
   static const _presets = <({String label, String exe})>[
     (label: 'Chrome', exe: 'chrome.exe'),
     (label: 'Edge', exe: 'msedge.exe'),
     (label: 'Firefox', exe: 'firefox.exe'),
     (label: 'VS Code', exe: 'Code.exe'),
+    (label: 'Antigravity IDE', exe: 'Antigravity IDE.exe'),
     (label: 'Notepad', exe: 'notepad.exe'),
     (label: 'Calculator', exe: 'CalculatorApp.exe'),
     (label: 'Word', exe: 'WINWORD.EXE'),
@@ -83,6 +80,8 @@ class _ExamPageState extends State<ExamPage> {
     'mozilla firefox': 'firefox.exe',
     'brave': 'brave.exe',
     'visual studio code': 'Code.exe',
+    'antigravity ide': 'Antigravity IDE.exe',
+    'antigravity': 'Antigravity.exe',
     'notepad++': 'notepad++.exe',
     'intellij idea': 'idea64.exe',
     'pycharm': 'pycharm64.exe',
@@ -99,6 +98,43 @@ class _ExamPageState extends State<ExamPage> {
     'adobe acrobat': 'AcroRd32.exe',
     'vlc': 'vlc.exe',
     'windows calculator': 'CalculatorApp.exe',
+  };
+
+  static const _ignoredProcExes = <String>{
+    'svchost.exe',
+    'dwm.exe',
+    'csrss.exe',
+    'winlogon.exe',
+    'wininit.exe',
+    'services.exe',
+    'lsass.exe',
+    'smss.exe',
+    'sihost.exe',
+    'ctfmon.exe',
+    'taskhostw.exe',
+    'explorer.exe',
+    'runtimebroker.exe',
+    'searchhost.exe',
+    'searchapp.exe',
+    'startmenuexperiencehost.exe',
+    'shellexperiencehost.exe',
+    'textinputhost.exe',
+    'applicationframehost.exe',
+    'fontdrvhost.exe',
+    'conhost.exe',
+    'dllhost.exe',
+    'spoolsv.exe',
+    'audiodg.exe',
+    'dashost.exe',
+    'wudfhost.exe',
+    'registry',
+    'system',
+    'memory compression',
+    'idle',
+    'system idle process',
+    'javaw.exe',
+    'java.exe',
+    'urdms_controller.exe',
   };
 
   @override
@@ -140,6 +176,9 @@ class _ExamPageState extends State<ExamPage> {
     }
     return null;
   }
+
+  // Saved reusable exam profiles
+  List<Map<String, dynamic>> _profiles = [];
 
   Future<void> _reload() async {
     try {
@@ -279,8 +318,36 @@ class _ExamPageState extends State<ExamPage> {
         _tags = {for (final e in (t['tags'] as Map).entries) '${e.key}': '${e.value}'};
       } catch (_) {}
       if (!mounted) return;
-      final r = await guard(context, () => Api.I.command(targetId!, 'list_apps', {}, 60));
+      final idToScan = targetId;
+      Future<Map<String, dynamic>?> fetchProcs() async {
+        try {
+          return await Api.I.command(idToScan, 'list_processes', {'limit': 80}, 20);
+        } catch (_) {
+          return null;
+        }
+      }
+      final results = await Future.wait<dynamic>([
+        guard(context, () => Api.I.command(idToScan, 'list_apps', {}, 60)),
+        fetchProcs(),
+      ]);
       if (!mounted) return;
+      final r = results[0];
+      final pr = results[1];
+      final seenRunning = <String>{};
+      final running = <String>[];
+      if (pr != null && pr['status'] == 'OK') {
+        try {
+          for (final p in (jsonDecode('${pr['output']}') as List)) {
+            final rawName = '${p['name'] ?? ''}'.trim();
+            if (rawName.isEmpty) continue;
+            final exe = rawName.toLowerCase().endsWith('.exe') ? rawName : '$rawName.exe';
+            final low = exe.toLowerCase();
+            if (_ignoredProcExes.contains(low) || seenRunning.contains(low)) continue;
+            seenRunning.add(low);
+            running.add(exe);
+          }
+        } catch (_) {}
+      }
       if (r != null && r['status'] == 'OK') {
         final rawList = jsonDecode(r['output']) as List;
         final apps = [for (final a in rawList) Map<String, dynamic>.from(a as Map)];
@@ -292,12 +359,16 @@ class _ExamPageState extends State<ExamPage> {
         });
         setState(() {
           _scannedApps = apps;
+          _runningExes = running;
           _scannedDeviceName = deviceLabel(targetDev);
           _scanning = false;
         });
         toast(context, 'Scanned ${apps.length} apps from ${deviceLabel(targetDev)}');
       } else {
-        setState(() => _scanning = false);
+        setState(() {
+          _runningExes = running;
+          _scanning = false;
+        });
         if (r != null) toast(context, 'Scan failed: ${r['output']}', error: true);
       }
     } catch (e) {
@@ -357,24 +428,33 @@ class _ExamPageState extends State<ExamPage> {
       toast(context, 'Choose at least one PC first.', error: true);
       return;
     }
-    // Include any uncommitted text typed inside custom exe / site input fields smoothly
+    // Include any uncommitted text typed inside custom exe / site / launch fields smoothly
     if (_customExe.text.trim().isNotEmpty) _addCustomExes();
     if (_siteInput.text.trim().isNotEmpty) _addBlockedSite();
+    final launch = _launch.text.trim();
+    if (launch.isNotEmpty) {
+      final first = launch.startsWith('"')
+          ? launch.substring(1, launch.indexOf('"', 1) > 0 ? launch.indexOf('"', 1) : launch.length)
+          : launch.split(RegExp(r'\s+')).first;
+      final low = first.toLowerCase();
+      if (first.isNotEmpty && !low.startsWith('http://') && !low.startsWith('https://')) {
+        _allowExe(first, first);
+      }
+    }
 
     final mins = int.tryParse(_minutes.text.trim()) ?? 0;
     final exeList = [for (final a in _allowed.values) a.exe];
     final ok = await confirm(
         context,
         'Start exam on ${_picked.length} PC(s)?',
-        'PCs will be locked to ${exeList.isEmpty ? 'no allowed apps (lockdown)' : exeList.join(', ')}. '
-            'Everything else is closed, restart/shutdown and blocked shortcuts are disabled, '
-            '${_blockAi ? 'AI sites and desktop apps are blocked, ' : ''}and students see a monitored exam notice. '
+        '${exeList.isEmpty ? 'WARNING: No allowed apps selected! ALL open user programs will be closed.' : 'Only these allowed apps will stay open: ${exeList.join(', ')}.'} '
+            'Every other app is closed, restart/shutdown and blocked shortcuts are disabled, '
+            '${_blockAi ? 'AI sites and AI apps are blocked, ' : ''}and students see a monitored exam notice. '
             '${mins > 0 ? 'The exam ends automatically after $mins minutes.' : 'No timer: you must end the exam manually.'}',
         ok: 'Start exam',
         danger: true);
     if (!ok || !mounted) return;
     setState(() => _starting = true);
-    final launch = _launch.text.trim();
     final r = await guard(
         context,
         () => Api.I.post('/api/exam/start', {
@@ -822,6 +902,36 @@ class _ExamPageState extends State<ExamPage> {
             Text('Scanned from $_scannedDeviceName (${allScanned.length} apps)',
                 style: context.tt.bodySmall?.copyWith(color: context.cs.onSurfaceVariant)),
         ]),
+        // Live foreground apps + running executables detected on online target PC(s)
+        Builder(builder: (context) {
+          final liveExes = <String>{};
+          for (final d in onlinePcs) {
+            if (_picked.isEmpty || _picked.contains(d['id'])) {
+              final fg = '${d['foregroundApp'] ?? ''}'.trim();
+              if (fg.isNotEmpty && !_ignoredProcExes.contains(fg.toLowerCase())) {
+                liveExes.add(fg);
+              }
+            }
+          }
+          for (final x in _runningExes) {
+            liveExes.add(x);
+          }
+          if (liveExes.isEmpty) return const SizedBox.shrink();
+          return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const SizedBox(height: 10),
+            Text('Running on PC now (tap to allow)', style: context.tt.labelMedium?.copyWith(color: context.cs.onSurfaceVariant)),
+            const SizedBox(height: 6),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final exe in liveExes.take(18))
+                FilterChip(
+                  avatar: Icon(_allowed.containsKey(_normKey(exe)) ? Icons.check_rounded : Icons.play_arrow_rounded, size: 15),
+                  label: Text(exe, style: const TextStyle(fontSize: 12)),
+                  selected: _allowed.containsKey(_normKey(exe)),
+                  onSelected: (v) => v ? _allowExe(exe, exe) : _removeExe(exe),
+                ),
+            ]),
+          ]);
+        }),
         if (_scannedApps != null) ...[
           const SizedBox(height: 10),
           Row(children: [
@@ -928,7 +1038,7 @@ class _ExamPageState extends State<ExamPage> {
             Text(
               _picked.isEmpty
                   ? 'Select at least one PC above to begin'
-                  : 'Ready: ${_picked.length} PC(s) ($selectedOnlineCount online) · ${_allowed.length} app(s) allowed · ${mins > 0 ? '$mins min' : 'no timer'}',
+                  : 'Ready: ${_picked.length} PC(s) ($selectedOnlineCount online) · ${_allowed.isEmpty ? 'NO apps allowed (closes everything)' : 'Allowed: ${_allowed.values.map((e) => e.exe).join(', ')}'} · ${mins > 0 ? '$mins min' : 'no timer'}',
               style: context.tt.titleSmall,
             ),
             const SizedBox(height: 2),

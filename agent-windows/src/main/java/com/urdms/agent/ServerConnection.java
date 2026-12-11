@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  * console shows this PC; every 2 s with an older server that never asks); dispatches commands and signaling.
  */
 public final class ServerConnection {
-    public static final String VERSION = "1.2.7";
+    public static final String VERSION = "1.2.14";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final AgentConfig cfg;

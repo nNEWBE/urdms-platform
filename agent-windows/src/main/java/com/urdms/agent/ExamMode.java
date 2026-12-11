@@ -294,8 +294,19 @@ public final class ExamMode {
         set.add(new Object[]{POL + "\\Explorer", "NoTrayContextMenu", 1});
         set.add(new Object[]{POL + "\\Explorer", "DisallowRun", 1});
         set.add(new Object[]{"Software\\Policies\\Microsoft\\Windows\\System", "DisableCMD", 2});
+        Set<String> allowedExes = new HashSet<>();
+        for (JsonNode n : st.path("allowedApps")) {
+            String x = n.asText("").trim().toLowerCase(Locale.ROOT);
+            int sl = Math.max(x.lastIndexOf('\\'), x.lastIndexOf('/'));
+            if (sl >= 0) x = x.substring(sl + 1);
+            if (!x.isEmpty()) allowedExes.add(x.endsWith(".exe") ? x : x + ".exe");
+        }
         int i = 1;
-        for (String exe : DISALLOWED) set.add(new Object[]{POL + "\\Explorer\\DisallowRun", String.valueOf(i++), exe});
+        for (String exe : DISALLOWED) {
+            if (!allowedExes.contains(exe.toLowerCase(Locale.ROOT))) {
+                set.add(new Object[]{POL + "\\Explorer\\DisallowRun", String.valueOf(i++), exe});
+            }
+        }
         WinReg.HKEY root = WinReg.HKEY_CURRENT_USER;
         for (Object[] s : set) {
             String path = (String) s[0], name = (String) s[1];

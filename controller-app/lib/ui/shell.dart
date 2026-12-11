@@ -74,7 +74,7 @@ class _ShellState extends State<Shell> {
       _Dest('Software Catalog', Icons.apps_outlined, Icons.apps_rounded, 'Manage', () => const CatalogPage()),
       _Dest('Blocklist', Icons.block_outlined, Icons.block_rounded, 'Manage', () => const BlocklistPage()),
       _Dest('Users', Icons.manage_accounts_outlined, Icons.manage_accounts_rounded, 'Admin', () => const UsersPage(), adminOnly: true),
-      _Dest('Updates', Icons.system_update_alt_outlined, Icons.system_update_alt_rounded, 'Admin', () => const UpdatesPage(), adminOnly: true),
+      _Dest('Updates', Icons.system_update_alt_rounded, Icons.system_update_alt_rounded, 'Admin', () => const UpdatesPage(), adminOnly: true),
       _Dest('Audit Log', Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Admin', () => const AuditPage(), adminOnly: true),
       _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded, 'Admin', () => const SettingsPage()),
     ].where((d) => !d.adminOnly || Api.I.isAdmin).toList();

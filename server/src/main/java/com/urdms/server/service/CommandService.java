@@ -203,7 +203,7 @@ public class CommandService {
                 a.put("version", releases.info().get("version"));
             }
             case "restart", "shutdown" -> {
-                int delay = Integer.parseInt(String.valueOf(a.getOrDefault("delaySeconds", 30)));
+                int delay = Integer.parseInt(String.valueOf(a.getOrDefault("delaySeconds", 0)));
                 if (delay < 0 || delay > 3600) throw bad("delaySeconds must be 0-3600");
                 a.put("delaySeconds", delay);
             }

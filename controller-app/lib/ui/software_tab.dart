@@ -383,66 +383,73 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
       }
     });
     final isAdmin = Api.I.isAdmin;
-    return Column(children: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          AppButton(_apps == null ? 'Scan installed apps' : 'Rescan',
-              icon: Icons.refresh, variant: BtnVariant.secondary, compact: true, busy: _loading, onPressed: widget.online && !_loading ? _load : null),
-          if (isAdmin) AppButton('Install software', icon: Icons.download_rounded, compact: true, onPressed: widget.online ? _install : null),
-          if (isAdmin && _protected().isNotEmpty)
-            AppButton('Locked: ${_protected().length} · copy to lab', icon: Icons.lock_outline_rounded, variant: BtnVariant.outline, compact: true, onPressed: _copyToLab),
-          if (isAdmin && _apps != null && _apps!.isNotEmpty)
-            AppButton(_selecting ? 'Cancel select' : 'Select',
-                icon: _selecting ? Icons.close : Icons.checklist_rounded,
-                variant: BtnVariant.outline,
-                compact: true,
-                onPressed: widget.online ? () => setState(() { _selecting = !_selecting; if (!_selecting) _selected.clear(); }) : null),
-          if (_selecting && apps.isNotEmpty) ...[
-            AppButton('Select all', variant: BtnVariant.ghost, compact: true, onPressed: () => setState(() => _selected.addAll(apps.map((a) => '${a['appKey']}')))),
-            if (_selected.isNotEmpty)
-              AppButton('Uninstall (${_selected.length})', icon: Icons.delete_sweep_rounded, variant: BtnVariant.destructive, compact: true, onPressed: widget.online ? _batchUninstall : null),
-          ],
-          if (_apps != null) ...[
-            SizedBox(
-              width: 220,
-              child: TextField(
-                decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: 'Search ${all.length} apps', isDense: true),
-                onChanged: (v) => setState(() => _q = v.toLowerCase()),
-              ),
-            ),
-            DropdownButton<String>(
-              value: _sort,
-              underline: const SizedBox.shrink(),
-              items: const [
-                DropdownMenuItem(value: 'name', child: Text('Sort: name')),
-                DropdownMenuItem(value: 'publisher', child: Text('Sort: publisher')),
-                DropdownMenuItem(value: 'category', child: Text('Sort: category')),
-                DropdownMenuItem(value: 'version', child: Text('Sort: version')),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+        child: AppCard(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              AppButton(_apps == null ? 'Scan installed apps' : 'Rescan',
+                  icon: Icons.refresh_rounded, variant: BtnVariant.secondary, compact: true, busy: _loading, onPressed: widget.online && !_loading ? _load : null),
+              if (isAdmin) AppButton('Install software', icon: Icons.download_rounded, compact: true, onPressed: widget.online ? _install : null),
+              if (isAdmin && _protected().isNotEmpty)
+                AppButton('Locked: ${_protected().length} · copy to lab', icon: Icons.lock_outline_rounded, variant: BtnVariant.outline, compact: true, onPressed: _copyToLab),
+              if (isAdmin && _apps != null && _apps!.isNotEmpty)
+                AppButton(_selecting ? 'Cancel select' : 'Select',
+                    icon: _selecting ? Icons.close : Icons.checklist_rounded,
+                    variant: BtnVariant.outline,
+                    compact: true,
+                    onPressed: widget.online ? () => setState(() { _selecting = !_selecting; if (!_selecting) _selected.clear(); }) : null),
+              if (_selecting && apps.isNotEmpty) ...[
+                AppButton('Select all', variant: BtnVariant.ghost, compact: true, onPressed: () => setState(() => _selected.addAll(apps.map((a) => '${a['appKey']}')))),
+                if (_selected.isNotEmpty)
+                  AppButton('Uninstall (${_selected.length})', icon: Icons.delete_sweep_rounded, variant: BtnVariant.destructive, compact: true, onPressed: widget.online ? _batchUninstall : null),
               ],
-              onChanged: (v) => setState(() => _sort = v ?? 'name'),
-            ),
-          ],
-        ]),
-      ),
-      if (_apps != null)
-        SizedBox(
-          height: 44,
-          child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), children: [
-            for (final c in ['All', ...kSoftwareCategories])
-              Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: ChoiceChip(
-                  label: Text('$c${c == 'All' ? ' (${all.length})' : counts.containsKey(c) ? ' (${counts[c]})' : ''}'),
-                  selected: _cat == c,
-                  onSelected: (_) => setState(() => _cat = c),
+              if (_apps != null) ...[
+                SizedBox(
+                  width: 220,
+                  child: TextField(
+                    decoration: InputDecoration(prefixIcon: const Icon(Icons.search_rounded, size: 18), hintText: 'Search ${all.length} apps', isDense: true),
+                    onChanged: (v) => setState(() => _q = v.toLowerCase()),
+                  ),
                 ),
+                DropdownButton<String>(
+                  value: _sort,
+                  underline: const SizedBox.shrink(),
+                  items: const [
+                    DropdownMenuItem(value: 'name', child: Text('Sort: name')),
+                    DropdownMenuItem(value: 'publisher', child: Text('Sort: publisher')),
+                    DropdownMenuItem(value: 'category', child: Text('Sort: category')),
+                    DropdownMenuItem(value: 'version', child: Text('Sort: version')),
+                  ],
+                  onChanged: (v) => setState(() => _sort = v ?? 'name'),
+                ),
+              ],
+            ]),
+            if (_apps != null) ...[
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 36,
+                child: ListView(scrollDirection: Axis.horizontal, children: [
+                  for (final c in ['All', ...kSoftwareCategories])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text('$c${c == 'All' ? ' (${all.length})' : counts.containsKey(c) ? ' (${counts[c]})' : ''}'),
+                        selected: _cat == c,
+                        onSelected: (_) => setState(() => _cat = c),
+                      ),
+                    ),
+                ]),
               ),
+            ],
           ]),
         ),
+      ),
       if (_jobs.isNotEmpty)
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
           child: AppCard(
             padding: const EdgeInsets.all(10),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -469,75 +476,86 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
           ),
         ),
       Expanded(
-        child: _apps == null
-            ? const EmptyState(Icons.apps, 'Scan the PC to list installed applications with their icons.')
-            : apps.isEmpty
-                ? const EmptyState(Icons.search_off_rounded, 'No app matches this filter.')
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
-                    itemCount: apps.length,
-                    itemBuilder: (_, i) {
-                      final a = apps[i];
-                      final key = '${a['appKey']}';
-                      final checked = _selected.contains(key);
-                      final cat = categoryOf(a, _tags);
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        child: ListTile(
-                          dense: true,
-                          onTap: _selecting ? () => setState(() => checked ? _selected.remove(key) : _selected.add(key)) : null,
-                          leading: _selecting
-                              ? Checkbox(value: checked, onChanged: (v) => setState(() => v == true ? _selected.add(key) : _selected.remove(key)))
-                              : _icon(a),
-                          title: Text('${a['name']}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Text([if (_isProtected(a)) 'Locked', a['version'], a['publisher'], a['scope']].where((e) => e != null && '$e'.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
-                            if ('${a['installPath'] ?? ''}'.isNotEmpty)
-                              Tooltip(
-                                message: widget.online && isAdmin ? 'Open this folder in Explorer on the PC' : 'Install folder',
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(4),
-                                  onTap: widget.online && isAdmin && !_selecting ? () => _openPath('${a['installPath']}') : null,
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(vertical: 2),
-                                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                      Icon(Icons.folder_open_rounded, size: 13, color: context.pal.accent),
-                                      const SizedBox(width: 4),
-                                      Flexible(child: Text('${a['installPath']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: context.pal.accent))),
-                                    ]),
-                                  ),
-                                ),
-                              ),
-                          ]),
-                          trailing: _selecting
-                              ? null
-                              : Row(mainAxisSize: MainAxisSize.min, children: [
-                                  Tooltip(
-                                    message: isAdmin ? 'Category (tap to change)' : 'Category',
-                                    child: ActionChip(
-                                      visualDensity: VisualDensity.compact,
-                                      avatar: Icon(_catIcon(cat), size: 14),
-                                      label: Text(cat, style: const TextStyle(fontSize: 11)),
-                                      onPressed: isAdmin ? () => _retag(a) : null,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Container(
+            decoration: BoxDecoration(
+              color: context.cs.surface,
+              borderRadius: BorderRadius.circular(Radii.lg),
+              border: Border.all(color: context.line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: _apps == null
+                ? const EmptyState(Icons.apps_rounded, 'Scan the PC to list installed applications with their icons.')
+                : apps.isEmpty
+                    ? const EmptyState(Icons.search_off_rounded, 'No app matches this filter.')
+                    : ListView.separated(
+                        padding: EdgeInsets.zero,
+                        itemCount: apps.length,
+                        separatorBuilder: (_, _) => Divider(height: 1, color: context.line),
+                        itemBuilder: (_, i) {
+                          final a = apps[i];
+                          final key = '${a['appKey']}';
+                          final checked = _selected.contains(key);
+                          final cat = categoryOf(a, _tags);
+                          return ListTile(
+                            dense: true,
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+                            onTap: _selecting ? () => setState(() => checked ? _selected.remove(key) : _selected.add(key)) : null,
+                            leading: _selecting
+                                ? Checkbox(value: checked, onChanged: (v) => setState(() => v == true ? _selected.add(key) : _selected.remove(key)))
+                                : _icon(a),
+                            title: Text('${a['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: context.tt.titleSmall),
+                            subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Text([if (_isProtected(a)) 'Locked', a['version'], a['publisher'], a['scope']].where((e) => e != null && '$e'.isNotEmpty).join(' · '),
+                                  maxLines: 1, overflow: TextOverflow.ellipsis, style: context.tt.bodySmall),
+                              if ('${a['installPath'] ?? ''}'.isNotEmpty)
+                                Tooltip(
+                                  message: widget.online && isAdmin ? 'Open this folder in Explorer on the PC' : 'Install folder',
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(4),
+                                    onTap: widget.online && isAdmin && !_selecting ? () => _openPath('${a['installPath']}') : null,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 2),
+                                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                        Icon(Icons.folder_open_rounded, size: 13, color: context.pal.accent),
+                                        const SizedBox(width: 4),
+                                        Flexible(child: Text('${a['installPath']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: context.pal.accent))),
+                                      ]),
                                     ),
                                   ),
-                                  if ('${a['installPath'] ?? ''}'.isNotEmpty)
-                                    IconButton(tooltip: 'Copy install path', icon: const Icon(Icons.copy_rounded, size: 18), onPressed: () => _copyPath('${a['installPath']}')),
-                                  if (isAdmin && a['launchable'] == true)
-                                    IconButton(tooltip: 'Launch on the PC', icon: const Icon(Icons.play_arrow_rounded), onPressed: widget.online ? () => _launch(a) : null),
-                                  if (isAdmin)
-                                    IconButton(
-                                        tooltip: _isProtected(a) ? 'Locked: students need the uninstall password (tap to unlock)' : 'Lock against uninstall by students',
-                                        icon: Icon(_isProtected(a) ? Icons.lock_rounded : Icons.lock_open_rounded, color: _isProtected(a) ? context.pal.accent : null),
-                                        onPressed: () => _toggleProtect(a)),
-                                  if (isAdmin)
-                                    IconButton(
-                                        tooltip: 'Uninstall', icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger), onPressed: widget.online ? () => _uninstall(a) : null),
-                                ]),
-                        ),
-                      );
-                    },
-                  ),
+                                ),
+                            ]),
+                            trailing: _selecting
+                                ? null
+                                : Row(mainAxisSize: MainAxisSize.min, children: [
+                                    Tooltip(
+                                      message: isAdmin ? 'Category (tap to change)' : 'Category',
+                                      child: ActionChip(
+                                        visualDensity: VisualDensity.compact,
+                                        avatar: Icon(_catIcon(cat), size: 14),
+                                        label: Text(cat, style: const TextStyle(fontSize: 11)),
+                                        onPressed: isAdmin ? () => _retag(a) : null,
+                                      ),
+                                    ),
+                                    if ('${a['installPath'] ?? ''}'.isNotEmpty)
+                                      IconButton(tooltip: 'Copy install path', icon: const Icon(Icons.copy_rounded, size: 18), onPressed: () => _copyPath('${a['installPath']}')),
+                                    if (isAdmin && a['launchable'] == true)
+                                      IconButton(tooltip: 'Launch on the PC', icon: const Icon(Icons.play_arrow_rounded), onPressed: widget.online ? () => _launch(a) : null),
+                                    if (isAdmin)
+                                      IconButton(
+                                          tooltip: _isProtected(a) ? 'Locked: students need the uninstall password (tap to unlock)' : 'Lock against uninstall by students',
+                                          icon: Icon(_isProtected(a) ? Icons.lock_rounded : Icons.lock_open_rounded, color: _isProtected(a) ? context.pal.accent : null),
+                                          onPressed: () => _toggleProtect(a)),
+                                    if (isAdmin)
+                                      IconButton(
+                                          tooltip: 'Uninstall', icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger), onPressed: widget.online ? () => _uninstall(a) : null),
+                                  ]),
+                          );
+                        },
+                      ),
+          ),
+        ),
       ),
     ]);
   }

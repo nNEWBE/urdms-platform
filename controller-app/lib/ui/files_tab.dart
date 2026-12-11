@@ -155,6 +155,16 @@ class _FilesTabState extends State<FilesTab> with AutomaticKeepAliveClientMixin 
     }
   }
 
+  Future<void> _openInExplorer(String path) async {
+    final p = path.trim();
+    if (p.isEmpty) return;
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'open_path', {'path': p}, 20));
+    if (r != null && mounted) {
+      final ok = r['status'] == 'OK';
+      toast(context, ok ? 'Opened in Explorer on the PC' : '${r['output'] ?? 'Failed to open path'}', error: !ok);
+    }
+  }
+
   void _setSort(String s) {
     setState(() {
       if (_sort == s) {
@@ -180,117 +190,140 @@ class _FilesTabState extends State<FilesTab> with AutomaticKeepAliveClientMixin 
   Widget build(BuildContext context) {
     super.build(context);
     final canOp = Api.I.isOperator;
+    final isAdmin = Api.I.isAdmin;
     final all = _entries;
     final shown = all == null ? null : (_filter.isEmpty ? all : all.where((e) => '${e['name']}'.toLowerCase().contains(_filter)).toList());
     final total = (_meta['total'] as num?)?.toInt() ?? all?.length ?? 0;
     final hasMore = _meta['hasMore'] == true;
     final errors = (_meta['errors'] as num?)?.toInt() ?? 0;
-    return Column(children: [
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          AppButton('Drives', icon: Icons.storage_rounded, variant: BtnVariant.secondary, compact: true, onPressed: widget.online && !_loading && !_busy ? () => _load('') : null),
-          AppButton('Up', icon: Icons.arrow_upward_rounded, variant: BtnVariant.outline, compact: true, onPressed: widget.online && !_loading && !_busy && _parent != null ? () => _load(_parent!) : null),
-          AppButton('Refresh', icon: Icons.refresh, variant: BtnVariant.outline, compact: true, busy: _loading, onPressed: widget.online && !_loading && !_busy ? () => _load(_path) : null),
-          if (canOp) AppButton('Upload file', icon: Icons.upload_file_rounded, compact: true, onPressed: widget.online && !_busy && _path.isNotEmpty ? _upload : null),
-          if (canOp) AppButton('New folder', icon: Icons.create_new_folder_outlined, variant: BtnVariant.outline, compact: true, onPressed: widget.online && !_busy && _path.isNotEmpty ? _mkdir : null),
-        ]),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
-        child: Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          _sortChip('name', 'Name'),
-          _sortChip('size', 'Size'),
-          _sortChip('date', 'Date'),
-          _sortChip('type', 'Type'),
-          FilterChip(
-            label: const Text('Hidden & system'),
-            selected: _showHidden,
-            onSelected: widget.online && !_loading
-                ? (v) {
-                    setState(() => _showHidden = v);
-                    _load(_path);
-                  }
-                : null,
-          ),
-          SizedBox(
-            width: 180,
-            child: TextField(
-              decoration: const InputDecoration(prefixIcon: Icon(Icons.filter_list_rounded, size: 18), hintText: 'Filter loaded names', isDense: true),
-              onChanged: (v) => setState(() => _filter = v.toLowerCase()),
-            ),
-          ),
-        ]),
-      ),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-        child: Row(children: [
-          Icon(Icons.folder_open_rounded, size: 16, color: context.cs.onSurfaceVariant),
-          const SizedBox(width: 6),
-          Expanded(child: SelectableText(_path.isEmpty ? 'Drives and quick folders' : _path, style: context.mono(size: 12))),
-          if (_path.isNotEmpty && all != null)
-            Text('${_meta['dirs'] ?? 0} folders, ${_meta['files'] ?? 0} files${errors > 0 ? ', $errors unreadable' : ''}',
-                style: TextStyle(fontSize: 11, color: context.cs.onSurfaceVariant)),
-        ]),
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+        child: AppCard(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              AppButton('Drives', icon: Icons.storage_rounded, variant: BtnVariant.secondary, compact: true, onPressed: widget.online && !_loading && !_busy ? () => _load('') : null),
+              AppButton('Up', icon: Icons.arrow_upward_rounded, variant: BtnVariant.outline, compact: true, onPressed: widget.online && !_loading && !_busy && _parent != null ? () => _load(_parent!) : null),
+              AppButton('Refresh', icon: Icons.refresh_rounded, variant: BtnVariant.outline, compact: true, busy: _loading, onPressed: widget.online && !_loading && !_busy ? () => _load(_path) : null),
+              if (canOp) AppButton('Upload file', icon: Icons.upload_file_rounded, compact: true, onPressed: widget.online && !_busy && _path.isNotEmpty ? _upload : null),
+              if (canOp) AppButton('New folder', icon: Icons.create_new_folder_outlined, variant: BtnVariant.outline, compact: true, onPressed: widget.online && !_busy && _path.isNotEmpty ? _mkdir : null),
+              if (isAdmin) AppButton('Open in Explorer', icon: Icons.open_in_new_rounded, variant: BtnVariant.outline, compact: true, onPressed: widget.online && !_busy && _path.isNotEmpty ? () => _openInExplorer(_path) : null),
+              SizedBox(
+                width: 200,
+                child: TextField(
+                  decoration: const InputDecoration(prefixIcon: Icon(Icons.search_rounded, size: 18), hintText: 'Filter loaded names', isDense: true),
+                  onChanged: (v) => setState(() => _filter = v.toLowerCase()),
+                ),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              _sortChip('name', 'Name'),
+              _sortChip('size', 'Size'),
+              _sortChip('date', 'Date'),
+              _sortChip('type', 'Type'),
+              FilterChip(
+                label: const Text('Hidden & system'),
+                selected: _showHidden,
+                onSelected: widget.online && !_loading
+                    ? (v) {
+                        setState(() => _showHidden = v);
+                        _load(_path);
+                      }
+                    : null,
+              ),
+            ]),
+            Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Divider(height: 1, color: context.line)),
+            Row(children: [
+              Icon(Icons.folder_open_rounded, size: 16, color: context.cs.onSurfaceVariant),
+              const SizedBox(width: 8),
+              Expanded(child: SelectableText(_path.isEmpty ? 'Drives and quick folders' : _path, style: context.mono(size: 12))),
+              if (_path.isNotEmpty && all != null)
+                AppBadge('${_meta['dirs'] ?? 0} folders · ${_meta['files'] ?? 0} files${errors > 0 ? ' · $errors unreadable' : ''}'),
+            ]),
+          ]),
+        ),
       ),
       Expanded(
-        child: _error != null
-            ? EmptyState(Icons.lock_outline_rounded, _error!, actionLabel: _parent != null && _parent!.isNotEmpty ? 'Go up' : null, onAction: () => _load(_parent ?? ''))
-            : shown == null
-                ? EmptyState(Icons.folder_outlined, widget.online ? 'Press Drives or Refresh to browse files.' : 'Device is offline.')
-                : shown.isEmpty
-                    ? const EmptyState(Icons.folder_open_outlined, 'Nothing to show here.')
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                        itemCount: shown.length + (hasMore && _filter.isEmpty ? 1 : 0),
-                        itemBuilder: (_, i) {
-                          if (i == shown.length) {
-                            return Padding(
-                              padding: const EdgeInsets.all(12),
-                              child: Center(
-                                child: AppButton('Load more (${all!.length} of $total)', variant: BtnVariant.outline, compact: true, busy: _loading, onPressed: () => _load(_path, more: true)),
-                              ),
-                            );
-                          }
-                          final e = shown[i];
-                          final isDir = e['isDir'] == true;
-                          final isDrive = e['drive'] == true;
-                          final size = (e['size'] as num?)?.toInt() ?? 0;
-                          final free = (e['free'] as num?)?.toInt();
-                          final mod = (e['modifiedAt'] as num?)?.toInt() ?? 0;
-                          final err = e['error']?.toString();
-                          final parts = <String>[
-                            if (isDrive) '${fmtBytes(free)} free of ${fmtBytes(size)}' else if (!isDir) fmtBytes(size),
-                            if (mod > 0) fmtTime(DateTime.fromMillisecondsSinceEpoch(mod).toIso8601String()),
-                            if (e['hidden'] == true) 'hidden',
-                            if (e['system'] == true) 'system',
-                            if (e['readOnly'] == true) 'read-only',
-                            if (e['link'] == true) 'link',
-                            ?err,
-                          ];
-                          return Card(
-                            margin: const EdgeInsets.only(bottom: 6),
-                            child: ListTile(
-                              dense: true,
-                              leading: Icon(
-                                isDrive ? Icons.storage_rounded : isDir ? Icons.folder_rounded : Icons.insert_drive_file_outlined,
-                                color: err != null ? context.pal.danger : isDir ? context.pal.warning : context.cs.onSurfaceVariant,
-                              ),
-                              title: Text('${e['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: e['hidden'] == true ? context.cs.onSurfaceVariant : null)),
-                              subtitle: parts.isEmpty ? null : Text(parts.join(' · '), style: TextStyle(color: err != null ? context.pal.danger : null)),
-                              onTap: isDir && widget.online && !_busy ? () => _load('${e['path']}') : null,
-                              trailing: canOp && !isDrive
-                                  ? Row(mainAxisSize: MainAxisSize.min, children: [
-                                      if (!isDir) IconButton(tooltip: 'Download', icon: const Icon(Icons.download_rounded), onPressed: widget.online && !_busy ? () => _download(e) : null),
-                                      if (_path.isNotEmpty)
-                                        IconButton(
-                                            tooltip: 'Delete', icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger), onPressed: widget.online && !_busy ? () => _delete(e) : null),
-                                    ])
-                                  : null,
-                            ),
-                          );
-                        },
-                      ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Container(
+            decoration: BoxDecoration(
+              color: context.cs.surface,
+              borderRadius: BorderRadius.circular(Radii.lg),
+              border: Border.all(color: context.line),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: _error != null
+                ? EmptyState(Icons.lock_outline_rounded, _error!, actionLabel: _parent != null && _parent!.isNotEmpty ? 'Go up' : null, onAction: () => _load(_parent ?? ''))
+                : shown == null
+                    ? EmptyState(Icons.folder_outlined, widget.online ? 'Press Drives or Refresh to browse files.' : 'Device is offline.')
+                    : shown.isEmpty
+                        ? const EmptyState(Icons.folder_open_outlined, 'Nothing to show here.')
+                        : ListView.separated(
+                            padding: EdgeInsets.zero,
+                            itemCount: shown.length + (hasMore && _filter.isEmpty ? 1 : 0),
+                            separatorBuilder: (_, _) => Divider(height: 1, color: context.line),
+                            itemBuilder: (_, i) {
+                              if (i == shown.length) {
+                                return Padding(
+                                  padding: const EdgeInsets.all(12),
+                                  child: Center(
+                                    child: AppButton('Load more (${all!.length} of $total)', variant: BtnVariant.outline, compact: true, busy: _loading, onPressed: () => _load(_path, more: true)),
+                                  ),
+                                );
+                              }
+                              final e = shown[i];
+                              final isDir = e['isDir'] == true;
+                              final isDrive = e['drive'] == true;
+                              final size = (e['size'] as num?)?.toInt() ?? 0;
+                              final free = (e['free'] as num?)?.toInt();
+                              final mod = (e['modifiedAt'] as num?)?.toInt() ?? 0;
+                              final err = e['error']?.toString();
+                              final parts = <String>[
+                                if (isDrive) '${fmtBytes(free)} free of ${fmtBytes(size)}' else if (!isDir) fmtBytes(size),
+                                if (mod > 0) fmtTime(DateTime.fromMillisecondsSinceEpoch(mod).toIso8601String()),
+                                if (e['hidden'] == true) 'hidden',
+                                if (e['system'] == true) 'system',
+                                if (e['readOnly'] == true) 'read-only',
+                                if (e['link'] == true) 'link',
+                                ?err,
+                              ];
+                              return ListTile(
+                                dense: true,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
+                                leading: IconTile(
+                                  isDrive ? Icons.storage_rounded : isDir ? Icons.folder_rounded : Icons.insert_drive_file_outlined,
+                                  color: err != null ? context.pal.danger : isDir ? context.pal.warning : context.cs.onSurfaceVariant,
+                                  size: 32,
+                                ),
+                                title: Text('${e['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: context.tt.titleSmall?.copyWith(color: e['hidden'] == true ? context.cs.onSurfaceVariant : null)),
+                                subtitle: parts.isEmpty ? null : Text(parts.join(' · '), style: context.tt.bodySmall?.copyWith(color: err != null ? context.pal.danger : null)),
+                                onTap: isDir && widget.online && !_busy ? () => _load('${e['path']}') : null,
+                                trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  if (isAdmin && '${e['path'] ?? ''}'.isNotEmpty)
+                                    IconButton(
+                                      tooltip: isDir ? 'Open folder in Explorer on the PC' : 'Select file in Explorer on the PC',
+                                      icon: const Icon(Icons.open_in_new_rounded, size: 19),
+                                      onPressed: widget.online && !_busy ? () => _openInExplorer('${e['path']}') : null,
+                                    ),
+                                  if (canOp && !isDrive && !isDir)
+                                    IconButton(tooltip: 'Download', icon: const Icon(Icons.download_rounded, size: 20), onPressed: widget.online && !_busy ? () => _download(e) : null),
+                                  if (canOp && !isDrive && _path.isNotEmpty)
+                                    IconButton(
+                                      tooltip: 'Delete',
+                                      icon: Icon(Icons.delete_outline_rounded, size: 20, color: context.pal.danger),
+                                      onPressed: widget.online && !_busy ? () => _delete(e) : null,
+                                    ),
+                                  if (!(canOp && !isDrive) && !isAdmin && isDir)
+                                    Icon(Icons.chevron_right_rounded, size: 18, color: context.cs.onSurfaceVariant),
+                                ]),
+                              );
+                            },
+                          ),
+          ),
+        ),
       ),
     ]);
   }
