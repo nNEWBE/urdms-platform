@@ -8,6 +8,7 @@ import dev.onvoid.webrtc.media.MediaType;
 import dev.onvoid.webrtc.media.audio.AudioOptions;
 import dev.onvoid.webrtc.media.audio.AudioTrack;
 import dev.onvoid.webrtc.media.audio.AudioTrackSource;
+import dev.onvoid.webrtc.media.audio.SystemAudioSource;
 import dev.onvoid.webrtc.media.video.VideoCaptureCapability;
 import dev.onvoid.webrtc.media.video.VideoContentHint;
 import dev.onvoid.webrtc.media.video.VideoDesktopSource;
@@ -54,6 +55,8 @@ public final class RemoteSession {
     private boolean fineTimer;
     private volatile StreamStats.Snapshot lastStats;
     private int statsReports;
+    /** Set once the connection path is known and the bitrate profile chosen for it. */
+    private volatile boolean pathChecked;
     private final List<RTCIceCandidate> pendingRemote = new ArrayList<>();
     private boolean remoteSet;
     private volatile boolean closed;
@@ -74,6 +77,13 @@ public final class RemoteSession {
     private VoicePanel voicePanel;
     private boolean voiceOn;
     private boolean micOn;
+
+    // Device system-audio loopback playback (WASAPI loopback, view + control desktop sessions).
+    private final Object soundLock = new Object();
+    private RTCRtpTransceiver sysAudio;
+    private SystemAudioSource sysAudioSource;
+    private AudioTrack sysAudioTrack;
+    private volatile boolean sysAudioOn;
 
     public RemoteSession(String id, String viewer, boolean control, JsonNode iceServers,
                          Consumer<Map<String, Object>> signalOut, Runnable onClosed) {
@@ -101,6 +111,18 @@ public final class RemoteSession {
         return factory;
     }
 
+    /**
+     * Loads the WebRTC engine ahead of the first session (called at agent start), so a viewer does not
+     * wait for the native libraries and encoder setup when they open the screen.
+     */
+    static void prewarm() {
+        try {
+            factory();
+        } catch (Throwable t) {
+            Log.warn("WebRTC warm-up failed (first session will retry): " + t.getMessage());
+        }
+    }
+
     private void start(JsonNode iceServers) {
         RTCConfiguration cfg = new RTCConfiguration();
         if (iceServers != null && iceServers.isArray()) {
@@ -125,6 +147,9 @@ public final class RemoteSession {
             @Override
             public void onConnectionChange(RTCPeerConnectionState state) {
                 Log.info("Session " + id + " state " + state);
+                if (state == RTCPeerConnectionState.CONNECTED && !closed) {
+                    try { clipboardPoller.execute(RemoteSession.this::checkPath); } catch (Exception ignored) { }
+                }
                 if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) close(true);
             }
         });
@@ -157,10 +182,10 @@ public final class RemoteSession {
             track = factory().createVideoTrack("screen", source);
             // DETAIL/TEXT put libwebrtc in screen-share mode, which spends its budget on a sharp still
             // picture and throttles the frame rate - the main reason control used to feel sluggish here.
-            // MOTION encodes as realtime video, which is what the Android agent already does.
+            // MOTION encodes as realtime video.
             track.setContentHint(VideoContentHint.MOTION);
             sender = pc.addTrack(track, List.of("desktop"));
-            VideoTuning.prepareSender(factory(), pc, sender, VIDEO);
+            VideoTuning.prepareSender(factory(), pc, sender, VIDEO, true);
         }
 
         if (control && VideoTuning.audioAvailable()) {
@@ -171,6 +196,19 @@ public final class RemoteSession {
                 audio = pc.addTransceiver(MediaType.AUDIO, a);
             } catch (Exception e) {
                 Log.warn("Voice channel unavailable: " + e.getMessage());
+            }
+        }
+
+        if (!"camera".equals(mode) && Boolean.parseBoolean(System.getProperty("urdms.sound", "true"))) {
+            RTCRtpTransceiverInit sa = new RTCRtpTransceiverInit();
+            sa.direction = RTCRtpTransceiverDirection.SEND_ONLY;
+            sa.streamIds = List.of("desktop");
+            try {
+                sysAudio = pc.addTransceiver(MediaType.AUDIO, sa);
+                setSystemSound(true);
+            } catch (Throwable t) {
+                Log.warn("System audio unavailable: " + t.getMessage());
+                sysAudio = null;
             }
         }
 
@@ -214,8 +252,39 @@ public final class RemoteSession {
      * Every few seconds: what limits this stream (cpu / bandwidth / none), the encoder actually in
      * use and the real frame rates. Logged, and sent to the viewer for its status line.
      */
+    /**
+     * Sessions start with the safe bitrate profile ({@link VideoTuning#relayLimits}). Once ICE has
+     * picked a path: a direct one switches to the fast LAN profile, the TURN relay keeps the safe one.
+     * Runs when the connection comes up and on stats ticks until the path is known.
+     */
+    private void checkPath() {
+        if (closed || pc == null || sender == null || pathChecked) return;
+        try {
+            pc.getStats(report -> {
+                Boolean relayed = StreamStats.relayed(report);
+                if (relayed == null || closed) return;
+                try { clipboardPoller.execute(() -> {
+                    if (closed || pathChecked) return;
+                    pathChecked = true;
+                    // Camera sessions never had the LAN profile (the camera is not a screen), so only
+                    // screen sessions are upgraded.
+                    if (!relayed && !"camera".equals(mode)) VideoTuning.applyLimits(pc, sender, VideoTuning.lanLimits(VIDEO));
+                    else if (relayed) {
+                        VideoTuning.applyLimits(pc, sender, VideoTuning.relayLimits());
+                        if (sysAudio != null) VideoTuning.capAudio(sysAudio.getSender());
+                    }
+                    Log.info("Session " + id + (relayed ? " goes through the relay: low bitrate, so sessions can share an uplink"
+                            : " is direct: full bitrate"));
+                }); } catch (Exception ignored) { } // executor already shut down by close()
+            });
+        } catch (Exception e) {
+            Log.warn("path check failed: " + e.getMessage());
+        }
+    }
+
     private void reportStats() {
         if (closed || pc == null || sender == null) return;
+        checkPath();
         try {
             pc.getStats(sender, report -> {
                 StreamStats.Snapshot now = StreamStats.sender(report);
@@ -241,6 +310,9 @@ public final class RemoteSession {
                     Rectangle r = SystemInfo.virtualDesktop();
                     send(Map.of("t", "info", "control", control, "mode", mode, "monitors", SystemInfo.monitorCount(),
                             "width", r.width, "height", r.height));
+                    if (!"camera".equals(mode)) {
+                        send(Map.of("t", "sound_status", "available", sysAudio != null, "on", sysAudioOn));
+                    }
                     if ("camera".equals(mode)) sendCameraList();
                 }
             }
@@ -249,8 +321,14 @@ public final class RemoteSession {
                     byte[] b = new byte[buf.data.remaining()];
                     buf.data.get(b);
                     JsonNode msg = JSON.readTree(b);
-                    if ("camera".equals(mode) && "camera_switch".equals(msg.path("t").asText())) {
+                    String t = msg.path("t").asText();
+                    if ("camera".equals(mode) && "camera_switch".equals(t)) {
                         switchCamera(msg.path("id").asText());
+                        return;
+                    }
+                    if ("sound".equals(t)) {
+                        setSystemSound(msg.path("on").asBoolean(true));
+                        send(Map.of("t", "sound_status", "available", sysAudio != null, "on", sysAudioOn));
                         return;
                     }
                     if (!control) return; // view-only sessions ignore all input
@@ -435,6 +513,7 @@ public final class RemoteSession {
             if (voicePanel != null) voicePanel.close();
             voicePanel = null;
         }
+        setSystemSound(false);
         if (fineTimer) {
             fineTimer = false;
             VideoTuning.releaseFineTimer();
@@ -450,6 +529,49 @@ public final class RemoteSession {
         });
         Log.info("Session " + id + " closed");
         onClosed.run();
+    }
+
+    private void setSystemSound(boolean on) {
+        synchronized (soundLock) {
+            if (sysAudio == null || (closed && on)) return;
+            if (on == sysAudioOn) return;
+            try {
+                if (on) {
+                    SystemAudioSource src = new SystemAudioSource();
+                    src.start();
+                    Throwable err = src.getFailure();
+                    if (err != null) {
+                        try { src.close(); } catch (Exception ignored) { }
+                        throw err;
+                    }
+                    AudioTrack t = factory().createAudioTrack("system-audio", src);
+                    sysAudio.getSender().replaceTrack(t);
+                    sysAudioSource = src;
+                    sysAudioTrack = t;
+                    sysAudioOn = true;
+                    Log.info("Session " + id + ": system sound ON");
+                } else {
+                    try { sysAudio.getSender().replaceTrack(null); } catch (Exception ignored) { }
+                    if (sysAudioTrack != null) {
+                        try { sysAudioTrack.dispose(); } catch (Exception ignored) { }
+                        sysAudioTrack = null;
+                    }
+                    if (sysAudioSource != null) {
+                        try { sysAudioSource.stop(); } catch (Exception ignored) { }
+                        try { sysAudioSource.dispose(); } catch (Exception ignored) { }
+                        sysAudioSource = null;
+                    }
+                    sysAudioOn = false;
+                }
+            } catch (Throwable t) {
+                Log.warn("System audio toggle(" + on + ") failed: " + t.getMessage());
+                sysAudioOn = false;
+                if (sysAudioSource != null) {
+                    try { sysAudioSource.close(); } catch (Exception ignored) { }
+                    sysAudioSource = null;
+                }
+            }
+        }
     }
 
     private VideoDeviceSource openCameraSource(VideoDevice dev) {

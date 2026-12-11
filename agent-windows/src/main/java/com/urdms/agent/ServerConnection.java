@@ -16,10 +16,11 @@ import java.util.function.Consumer;
 
 /**
  * Persistent WebSocket connection to the Core Server with automatic reconnect (exponential backoff).
- * Sends hello, heartbeats (every 3 s) and thumbnails (every 2 s); dispatches commands and signaling.
+ * Sends hello, heartbeats (every 3 s) and thumbnails (as often as the server asks: only while a
+ * console shows this PC; every 2 s with an older server that never asks); dispatches commands and signaling.
  */
 public final class ServerConnection {
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.2.3";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final AgentConfig cfg;
@@ -34,11 +35,20 @@ public final class ServerConnection {
     private volatile boolean connected;
     private volatile boolean revoked;
     private int backoff = 1;
+    /** Bumped for every connection attempt; callbacks of an attempt that was superseded are ignored. */
+    private final java.util.concurrent.atomic.AtomicInteger generation = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicBoolean reconnectPending = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile long attemptStartedAt;
+    private volatile long lastTrafficAt;
     private Consumer<String> statusListener = s -> { };
     private Consumer<JsonNode> noticeListener = n -> { };
     private Consumer<JsonNode> requestsListener = n -> { };
 
-    public ServerConnection(AgentConfig cfg) { this.cfg = cfg; this.commands = new CommandExecutor(cfg); }
+    public ServerConnection(AgentConfig cfg) {
+        this.cfg = cfg;
+        this.commands = new CommandExecutor(cfg);
+        AgentUpdater.progressSink = this::sendJson;
+    }
 
     public void onStatus(Consumer<String> l) { statusListener = l; }
 
@@ -51,17 +61,60 @@ public final class ServerConnection {
     public void start() {
         connect();
         timers.scheduleWithFixedDelay(this::heartbeat, 3, 3, TimeUnit.SECONDS);
-        timers.scheduleWithFixedDelay(this::thumbnail, 2, 2, TimeUnit.SECONDS);
+        timers.scheduleWithFixedDelay(this::thumbnail, 1, 1, TimeUnit.SECONDS);
+        timers.scheduleWithFixedDelay(this::watchdog, 10, 10, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Last line of defence for "the PC is on and online but the console still shows it offline": whatever went
+     * wrong in a callback (a connect that never completes, a missed close event, a network that came up late
+     * after boot), this notices a connection that is not working and starts a fresh one.
+     */
+    private void watchdog() {
+        try {
+            if (revoked) return;
+            long now = System.currentTimeMillis();
+            if (connected) {
+                // The server answers pings; silence for a minute means the link is dead even if TCP says it is open.
+                if (lastTrafficAt > 0 && now - lastTrafficAt > 60_000) {
+                    Log.warn("No traffic from the server for 60 s - reconnecting");
+                    forceReconnect();
+                }
+            } else if (!reconnectPending.get() && now - attemptStartedAt > 45_000) {
+                Log.warn("Not connected and no attempt in progress - reconnecting");
+                forceReconnect();
+            }
+        } catch (Throwable t) {
+            Log.error("watchdog failed", t);
+        }
+    }
+
+    private void forceReconnect() {
+        WebSocketClient old = ws;
+        generation.incrementAndGet();
+        connected = false;
+        if (old != null) try { old.close(); } catch (Exception ignored) { }
+        sessions.values().forEach(s -> s.close(false));
+        sessions.clear();
+        backoff = 1;
+        reconnectPending.set(false);
+        timers.execute(this::connect);
     }
 
     private void connect() {
         if (revoked) return;
+        reconnectPending.set(false);
+        attemptStartedAt = System.currentTimeMillis();
+        final int gen = generation.incrementAndGet();
         try {
-            ws = new WebSocketClient(new URI(cfg.wsUrl())) {
+            ws = new WebSocketClient(new URI(cfg.wsUrl()), new org.java_websocket.drafts.Draft_6455(), null, 15_000) {
                 @Override
                 public void onOpen(ServerHandshake h) {
+                    if (gen != generation.get()) { close(); return; }
                     connected = true;
+                    lastTrafficAt = System.currentTimeMillis();
                     backoff = 1;
+                    thumbIntervalMs = 2000; // until the server says otherwise (an older server never does)
                     statusListener.accept("Connected to " + cfg.serverUrl);
                     Log.info("Connected to " + cfg.serverUrl);
                     sendJson(Map.of("type", "hello", "hostname", SystemInfo.hostname(), "os", SystemInfo.osName(),
@@ -70,7 +123,15 @@ public final class ServerConnection {
                 }
 
                 @Override
+                public void onWebsocketPong(org.java_websocket.WebSocket conn, org.java_websocket.framing.Framedata f) {
+                    lastTrafficAt = System.currentTimeMillis(); // the library pings every 20 s
+                    super.onWebsocketPong(conn, f);
+                }
+
+                @Override
                 public void onMessage(String message) {
+                    if (gen != generation.get()) return;
+                    lastTrafficAt = System.currentTimeMillis();
                     try {
                         handle(JSON.readTree(message));
                     } catch (Exception e) {
@@ -80,10 +141,15 @@ public final class ServerConnection {
 
                 @Override
                 public void onClose(int code, String reason, boolean remote) {
+                    if (gen != generation.get()) return; // an attempt that was already replaced
                     connected = false;
                     sessions.values().forEach(s -> s.close(false));
                     sessions.clear();
-                    if (code == 1008) {
+                    // Only a real rejection is final. A proxy, a restart or a policy close must never leave the PC
+                    // offline for good, so everything else just reconnects.
+                    boolean rejected = code == 1008 && reason != null
+                            && (reason.contains("invalid device token") || reason.contains("revoked"));
+                    if (rejected) {
                         revoked = true;
                         statusListener.accept("Rejected by server: " + reason + ". Re-pair this PC.");
                         Log.warn("Server rejected this device: " + reason);
@@ -98,7 +164,7 @@ public final class ServerConnection {
                     Log.warn("WebSocket error: " + ex.getMessage());
                 }
             };
-            ws.setConnectionLostTimeout(30);
+            ws.setConnectionLostTimeout(20);
             ws.connect();
         } catch (Exception e) {
             Log.error("Connect failed", e);
@@ -107,6 +173,7 @@ public final class ServerConnection {
     }
 
     private void scheduleReconnect() {
+        if (!reconnectPending.compareAndSet(false, true)) return; // one pending retry is enough
         int delay = backoff;
         backoff = Math.min(backoff * 2, 30);
         timers.schedule(this::connect, delay, TimeUnit.SECONDS);
@@ -142,15 +209,28 @@ public final class ServerConnection {
         }
     }
 
-    private void thumbnail() {
+    /** How often the server wants a thumbnail, in ms; 0 = nobody is looking, send none. */
+    private volatile long thumbIntervalMs = 2000;
+    private volatile long lastThumbAt;
+
+    private synchronized void thumbnail() {
         if (!connected) return;
+        long every = thumbIntervalMs;
+        long now = System.currentTimeMillis();
+        if (every <= 0 || now - lastThumbAt < every - 100) return;
+        lastThumbAt = now;
         String jpeg = SystemInfo.thumbnailBase64(360, 0.55f);
         if (jpeg != null) sendJson(Map.of("type", "thumbnail", "jpeg", jpeg));
     }
 
     private void handle(JsonNode m) {
         switch (m.path("type").asText()) {
-            case "welcome" -> Log.info("Registered as device " + m.path("deviceId").asLong() + " (" + m.path("name").asText() + ")");
+            case "welcome" -> {
+                Log.info("Registered as device " + m.path("deviceId").asLong() + " (" + m.path("name").asText() + ")");
+                applyTamperConfig(m.path("tamperProtected").asBoolean(false), m.path("uninstallHash").asText(""));
+            }
+            case "tamper_config" -> applyTamperConfig(
+                    m.path("tamperProtected").asBoolean(false), m.path("uninstallHash").asText(""));
             case "command" -> {
                 String id = m.path("commandId").asText();
                 String action = m.path("action").asText();
@@ -180,9 +260,25 @@ public final class ServerConnection {
                 RemoteSession s = sessions.get(m.path("sessionId").asText());
                 if (s != null) s.onSignal(m);
             }
+            case "thumbnails" -> {
+                long before = thumbIntervalMs;
+                thumbIntervalMs = Math.max(0, m.path("intervalMs").asLong(2000));
+                // Someone just started looking: send a fresh picture now rather than at the next tick.
+                if (before <= 0 && thumbIntervalMs > 0) { lastThumbAt = 0; timers.execute(this::thumbnail); }
+            }
             case "notice" -> noticeListener.accept(m);
             case "requests" -> requestsListener.accept(m.path("items"));
             default -> { }
         }
+    }
+
+    private void applyTamperConfig(boolean tamperProtected, String uninstallHash) {
+        if (tamperProtected) {
+            TamperGuard.hardenCurrentProcess();
+        }
+        if (Autostart.isAdmin()) {
+            try { TamperGuard.saveConfig(cfg, tamperProtected, uninstallHash); } catch (Exception ignored) { }
+        }
+        WatchdogService.triggerSync();
     }
 }

@@ -29,7 +29,8 @@ public class JwtFilter extends OncePerRequestFilter {
             UserPrincipal p = jwt.verify(h.substring(7));
             if (p != null) {
                 List<SimpleGrantedAuthority> auth = new ArrayList<>();
-                auth.add(new SimpleGrantedAuthority("ROLE_VIEWER"));
+                if (p.role() == Role.USER) auth.add(new SimpleGrantedAuthority("ROLE_USER"));
+                if (p.atLeast(Role.VIEWER)) auth.add(new SimpleGrantedAuthority("ROLE_VIEWER"));
                 if (p.atLeast(Role.OPERATOR)) auth.add(new SimpleGrantedAuthority("ROLE_OPERATOR"));
                 if (p.atLeast(Role.ADMIN)) auth.add(new SimpleGrantedAuthority("ROLE_ADMIN"));
                 SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(p, null, auth));

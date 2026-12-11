@@ -18,16 +18,29 @@ class Api extends ChangeNotifier {
   static final Api I = Api._();
 
   String baseUrl = '';
-  String aiUrl = '';
   String? token;
   String? username;
   String? role;
 
   bool get loggedIn => token != null;
   bool get isAdmin => role == 'ADMIN';
+
+  /// Admin or operator: may control PCs and run commands.
   bool get isOperator => role == 'ADMIN' || role == 'OPERATOR';
 
-  /// Web build served by the server itself: the page origin. Android/Windows: empty until the user
+  /// Admin, operator or viewer: sees every PC. A client (USER) sees only the PCs assigned to them.
+  bool get isStaff => loggedIn && role != 'USER';
+  bool get isClient => role == 'USER';
+
+  static String roleLabel(String? r) => switch (r) {
+        'ADMIN' => 'Admin',
+        'OPERATOR' => 'Operator',
+        'VIEWER' => 'Viewer',
+        'USER' => 'Client',
+        _ => r ?? '',
+      };
+
+  /// Web build served by the server itself: the page origin. Desktop/phone app: empty until the user
   /// enters an address once; after that the last-used address is restored from saved preferences.
   static String defaultServer() {
     if (kIsWeb) {
@@ -37,18 +50,9 @@ class Api extends ChangeNotifier {
     return '';
   }
 
-  static String defaultAi(String server) {
-    final u = Uri.tryParse(server);
-    if (u == null || u.host.isEmpty) return 'http://localhost:8090';
-    // HTTPS deployments (Caddy) expose the AI service on the same origin under /ai.
-    if (u.scheme == 'https') return '${u.origin}/ai';
-    return u.replace(port: 8090, path: '').toString().replaceAll(RegExp(r'/$'), '');
-  }
-
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     baseUrl = p.getString('baseUrl') ?? defaultServer();
-    aiUrl = p.getString('aiUrl') ?? defaultAi(baseUrl);
     token = p.getString('token');
     username = p.getString('username');
     role = p.getString('role');
@@ -59,15 +63,6 @@ class Api extends ChangeNotifier {
         await logout(silent: true);
       }
     }
-  }
-
-  Future<void> saveUrls(String server, String ai) async {
-    baseUrl = _clean(server);
-    aiUrl = _clean(ai);
-    final p = await SharedPreferences.getInstance();
-    await p.setString('baseUrl', baseUrl);
-    await p.setString('aiUrl', aiUrl);
-    notifyListeners();
   }
 
   static String _clean(String s) {
@@ -89,7 +84,6 @@ class Api extends ChangeNotifier {
     await p.setString('token', token!);
     await p.setString('username', username!);
     await p.setString('role', role!);
-    if (!p.containsKey('aiUrl')) aiUrl = defaultAi(baseUrl);
     notifyListeners();
   }
 
@@ -195,26 +189,5 @@ class Api extends ChangeNotifier {
   Future<Map<String, dynamic>> command(int deviceId, String action, [Map<String, dynamic>? args, int wait = 30]) async {
     final r = await post('/api/devices/$deviceId/commands?wait=$wait', {'action': action, 'args': args ?? {}});
     return Map<String, dynamic>.from(r);
-  }
-
-  Future<List<dynamic>> activityLogs(int deviceId, {String? category, int limit = 100}) async {
-    final q = category != null && category.isNotEmpty ? '&category=$category' : '';
-    final r = await get('/api/devices/$deviceId/activity-logs?limit=$limit$q');
-    return List<dynamic>.from(r as List);
-  }
-
-  Future<Map<String, dynamic>> purgeActivityLogs(int deviceId) async {
-    final r = await delete('/api/devices/$deviceId/activity-logs');
-    return Map<String, dynamic>.from(r as Map);
-  }
-
-  Future<Map<String, dynamic>> monitoringPolicy() async {
-    final r = await get('/api/monitoring/policy');
-    return Map<String, dynamic>.from(r as Map);
-  }
-
-  Future<Map<String, dynamic>> updateMonitoringPolicy(Map<String, dynamic> body) async {
-    final r = await put('/api/monitoring/policy', body);
-    return Map<String, dynamic>.from(r as Map);
   }
 }

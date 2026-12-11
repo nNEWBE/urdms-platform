@@ -1,11 +1,6 @@
 # Automatic HTTPS (Let's Encrypt) for the name in .env. WebSockets (/ws/*) are proxied transparently.
-# /ai/* is the JARVIS AI service (prefix stripped); everything else is the URDMS server.
+# Everything goes to the URDMS server.
 {$DOMAIN} {
 	encode zstd gzip
-	handle_path /ai/* {
-		reverse_proxy ai:8090
-	}
-	handle {
-		reverse_proxy server:8080
-	}
+	reverse_proxy server:8080
 }

@@ -154,7 +154,8 @@ class AppCard extends StatelessWidget {
     );
     return Container(
       decoration: BoxDecoration(
-        color: muted ? context.cs.surfaceContainer.withValues(alpha: 0.5) : context.cs.surface,
+        color: muted ? context.cs.surfaceContainer.withValues(alpha: 0.5) : null,
+        gradient: muted ? null : cardGradient(context),
         borderRadius: BorderRadius.circular(Radii.lg),
         border: Border.all(color: context.line),
       ),
@@ -440,4 +441,83 @@ class SectionTitle extends StatelessWidget {
           ?trailing,
         ]),
       );
+}
+
+// ------------------------------------------------------------------ surfaces
+
+/// Card fill: the surface colour with a faint light from the top edge, so cards read as raised without a shadow.
+LinearGradient cardGradient(BuildContext context) {
+  final s = context.cs.surface;
+  final top = Color.alphaBlend(context.cs.onSurface.withValues(alpha: context.isDark ? 0.035 : 0.0), s);
+  return LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [top, s]);
+}
+
+/// A bright arc that travels around the border (the "border beam" of Magic UI). Reserve it for the one thing on a
+/// screen that deserves attention, such as "an update is ready". Static when [animate] is false.
+class BorderBeam extends StatefulWidget {
+  final Widget child;
+  final double radius;
+  final Color? color;
+  final bool animate;
+  const BorderBeam({super.key, required this.child, this.radius = Radii.lg, this.color, this.animate = true});
+
+  @override
+  State<BorderBeam> createState() => _BorderBeamState();
+}
+
+class _BorderBeamState extends State<BorderBeam> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 5));
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.animate) _c.repeat();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.color ?? context.pal.accent;
+    return CustomPaint(
+      foregroundPainter: _BeamPainter(_c, color, widget.radius, context.line),
+      child: widget.child,
+    );
+  }
+}
+
+class _BeamPainter extends CustomPainter {
+  final Animation<double> t;
+  final Color color, base;
+  final double radius;
+  _BeamPainter(this.t, this.color, this.radius, this.base) : super(repaint: t);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius)).deflate(0.5);
+    canvas.drawRRect(rrect, Paint()..style = PaintingStyle.stroke..strokeWidth = 1..color = base);
+    final shader = SweepGradient(
+      transform: GradientRotation(t.value * 6.2831853),
+      colors: [Colors.transparent, color.withValues(alpha: 0.0), color, Colors.transparent],
+      stops: const [0.0, 0.7, 0.92, 1.0],
+    ).createShader(Offset.zero & size);
+    canvas.drawRRect(rrect, Paint()..style = PaintingStyle.stroke..strokeWidth = 1.6..shader = shader);
+  }
+
+  @override
+  bool shouldRepaint(_BeamPainter old) => old.color != color || old.base != base;
+}
+
+/// Tiny uppercase-free caption used above big figures.
+class Eyebrow extends StatelessWidget {
+  final String text;
+  const Eyebrow(this.text, {super.key});
+
+  @override
+  Widget build(BuildContext context) =>
+      Text(text, style: context.tt.labelSmall?.copyWith(color: context.cs.onSurfaceVariant, letterSpacing: 0.4));
 }

@@ -21,11 +21,13 @@ import java.util.*;
 @RequestMapping("/api")
 @Validated
 public class AdminController {
-    record CatalogReq(@NotBlank String name, String wingetId, String category,
-                      String platform, String packageName, String apkUrl) {}
+    /** platform is optional and must be "windows" when given (older consoles send it). */
+    record CatalogReq(@NotBlank String name, String wingetId, String category, String platform) {}
     record BlockReq(@NotBlank String pattern, String label) {}
     record RequestUpdate(String status, String reply) {}
     record UserReq(@NotBlank @Size(min = 3, max = 64) String username, @NotBlank @Size(min = 8, max = 128) String password, Role role) {}
+    record UserUpdate(Role role, @Size(min = 8, max = 128) String password) {}
+    record AssignReq(java.util.List<Long> deviceIds) {}
 
     private static final Set<String> REQUEST_STATUSES = Set.of("PENDING", "APPROVED", "REJECTED", "COMPLETED");
 
@@ -39,10 +41,13 @@ public class AdminController {
     private final PasswordEncoder encoder;
     private final AuditService audit;
     private final Hub hub;
+    private final com.urdms.server.service.AnalyticsService analytics;
 
     public AdminController(CatalogItemRepository catalog, BlockedAppRepository blocked, SoftwareRequestRepository requests,
                            UserAccountRepository users, AuditEntryRepository auditRepo, DeviceRepository devices,
-                           CommandRecordRepository commands, PasswordEncoder encoder, AuditService audit, Hub hub) {
+                           CommandRecordRepository commands, PasswordEncoder encoder, AuditService audit, Hub hub,
+                           com.urdms.server.service.AnalyticsService analytics) {
+        this.analytics = analytics;
         this.catalog = catalog; this.blocked = blocked; this.requests = requests; this.users = users;
         this.auditRepo = auditRepo; this.devices = devices; this.commands = commands;
         this.encoder = encoder; this.audit = audit; this.hub = hub;
@@ -56,39 +61,19 @@ public class AdminController {
     @PostMapping("/catalog")
     @PreAuthorize("hasRole('ADMIN')")
     public CatalogItem addCatalog(@RequestBody @Validated CatalogReq r) {
-        String plat = r.platform() == null || r.platform().isBlank()
-                ? "windows" : r.platform().trim().toLowerCase(Locale.ROOT);
-        if (!Set.of("windows", "android").contains(plat)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "platform must be windows or android");
+        if (r.platform() != null && !r.platform().isBlank() && !"windows".equalsIgnoreCase(r.platform().trim())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Only Windows (winget) packages are supported");
+        }
+        String wid = r.wingetId() == null ? "" : r.wingetId().trim();
+        if (!wid.matches("[A-Za-z0-9][A-Za-z0-9._+-]{1,127}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid winget id");
         }
         CatalogItem c = new CatalogItem();
         c.name = r.name().trim();
-        c.platform = plat;
         c.category = r.category() == null || r.category().isBlank() ? "Other" : r.category().trim();
-        if ("android".equals(plat)) {
-            String pkg = r.packageName() == null ? "" : r.packageName().trim();
-            if (!pkg.matches("[A-Za-z0-9._]{2,255}")) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Android packageName");
-            }
-            c.packageName = pkg;
-            if (r.apkUrl() != null && !r.apkUrl().isBlank()) {
-                String url = r.apkUrl().trim();
-                if (url.length() > 1000 || (!url.startsWith("http://") && !url.startsWith("https://"))) {
-                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "apkUrl must be an http(s) URL");
-                }
-                c.apkUrl = url;
-            }
-            catalog.save(c);
-            audit.log(Current.name(), "CATALOG_ADD", c.name, c.packageName);
-        } else {
-            String wid = r.wingetId() == null ? "" : r.wingetId().trim();
-            if (!wid.matches("[A-Za-z0-9][A-Za-z0-9._+-]{1,127}")) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid winget id");
-            }
-            c.wingetId = wid;
-            catalog.save(c);
-            audit.log(Current.name(), "CATALOG_ADD", c.name, c.wingetId);
-        }
+        c.wingetId = wid;
+        catalog.save(c);
+        audit.log(Current.name(), "CATALOG_ADD", c.name, c.wingetId);
         return c;
     }
 
@@ -127,6 +112,7 @@ public class AdminController {
     // ---------------------------------------------------------------- software requests
 
     @GetMapping("/requests")
+    @PreAuthorize("hasRole('OPERATOR')")
     public List<SoftwareRequest> requests(@RequestParam(required = false) String status, @RequestParam(required = false) String q) {
         String query = q == null ? "" : q.toLowerCase(Locale.ROOT).trim();
         return requests.findAllByOrderByIdDesc().stream()
@@ -160,11 +146,14 @@ public class AdminController {
 
     @GetMapping("/users")
     @PreAuthorize("hasRole('ADMIN')")
-    public List<UserAccount> users() { return users.findAll(); }
+    public List<Map<String, Object>> users() {
+        List<Device> all = devices.findAll();
+        return users.findAll().stream().map(u -> userView(u, all)).toList();
+    }
 
     @PostMapping("/users")
     @PreAuthorize("hasRole('ADMIN')")
-    public UserAccount addUser(@RequestBody @Validated UserReq r) {
+    public Map<String, Object> addUser(@RequestBody @Validated UserReq r) {
         if (users.findByUsername(r.username().trim()).isPresent())
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Username already exists");
         UserAccount u = new UserAccount();
@@ -173,7 +162,54 @@ public class AdminController {
         u.role = r.role() == null ? Role.VIEWER : r.role();
         users.save(u);
         audit.log(Current.name(), "USER_CREATED", u.username, u.role.name());
-        return u;
+        return userView(u, devices.findAll());
+    }
+
+    /** Change a role and/or reset the password. Guards against locking everyone out of admin. */
+    @PutMapping("/users/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> updateUser(@PathVariable long id, @RequestBody @Validated UserUpdate r) {
+        UserAccount u = users.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (r.role() != null && r.role() != u.role) {
+            if (u.role == Role.ADMIN && users.findAll().stream().filter(x -> x.role == Role.ADMIN).count() <= 1)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "There must be at least one admin");
+            if (u.username.equals(Current.name())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot change your own role");
+            u.role = r.role();
+            if (u.role != Role.USER) clearOwnership(u.username); // only clients own PCs
+            audit.log(Current.name(), "USER_ROLE_CHANGED", u.username, u.role.name());
+        }
+        if (r.password() != null && !r.password().isBlank()) {
+            u.passwordHash = encoder.encode(r.password());
+            audit.log(Current.name(), "USER_PASSWORD_RESET", u.username, null);
+        }
+        users.save(u);
+        return userView(u, devices.findAll());
+    }
+
+    /** Replaces the set of PCs assigned to a client account. */
+    @PutMapping("/users/{id}/devices")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> assignDevices(@PathVariable long id, @RequestBody AssignReq r) {
+        UserAccount u = users.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        if (u.role != Role.USER) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "PCs can only be assigned to client (user) accounts");
+        Set<Long> want = new HashSet<>(r.deviceIds() == null ? List.of() : r.deviceIds());
+        for (Device d : devices.findAll()) {
+            boolean mine = u.username.equalsIgnoreCase(d.ownerUsername);
+            if (want.contains(d.id) && !mine) {
+                String prev = d.ownerUsername;
+                d.ownerUsername = u.username;
+                devices.save(d);
+                hub.deviceHiddenFrom(prev, d.id);
+                hub.deviceChanged(d);
+            } else if (!want.contains(d.id) && mine) {
+                d.ownerUsername = null;
+                devices.save(d);
+                hub.deviceHiddenFrom(u.username, d.id);
+                hub.deviceChanged(d);
+            }
+        }
+        audit.log(Current.name(), "USER_DEVICES_ASSIGNED", u.username, want.size() + " PC(s)");
+        return userView(u, devices.findAll());
     }
 
     @DeleteMapping("/users/{id}")
@@ -182,8 +218,27 @@ public class AdminController {
         UserAccount u = users.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         if (u.username.equals(Current.name())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot delete yourself");
         users.delete(u);
+        clearOwnership(u.username);
         audit.log(Current.name(), "USER_DELETED", u.username, null);
         return Map.of("status", "ok");
+    }
+
+    private void clearOwnership(String username) {
+        for (Device d : devices.findByOwnerUsernameIgnoreCase(username)) {
+            d.ownerUsername = null;
+            devices.save(d);
+            hub.deviceChanged(d);
+        }
+    }
+
+    private Map<String, Object> userView(UserAccount u, List<Device> all) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", u.id);
+        m.put("username", u.username);
+        m.put("role", u.role);
+        m.put("createdAt", u.createdAt);
+        m.put("deviceIds", all.stream().filter(d -> u.username.equalsIgnoreCase(d.ownerUsername)).map(d -> d.id).toList());
+        return m;
     }
 
     // ---------------------------------------------------------------- audit & reports
@@ -207,6 +262,9 @@ public class AdminController {
         return Map.of("devices", all.size(), "online", online, "alerts", alerts,
                 "requestsByStatus", byStatus, "foregroundApps", appUsage, "commands", commands.count());
     }
+
+    @GetMapping("/analytics")
+    public Map<String, Object> analytics(@RequestParam(defaultValue = "7") int days) { return analytics.report(days); }
 
     @GetMapping("/ice")
     public Map<String, Object> ice() { return Map.of("iceServers", hub.iceServers()); }

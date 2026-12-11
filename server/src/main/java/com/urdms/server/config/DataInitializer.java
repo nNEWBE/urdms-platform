@@ -18,11 +18,34 @@ public class DataInitializer implements ApplicationRunner {
     private final BlockedAppRepository blocked;
     private final PasswordEncoder encoder;
     private final Hub hub;
+    private final LabRepository labs;
+    private final DeviceRepository deviceRepo;
 
     public DataInitializer(UserAccountRepository users, CatalogItemRepository catalog,
-                           BlockedAppRepository blocked, PasswordEncoder encoder, Hub hub) {
+                           BlockedAppRepository blocked, PasswordEncoder encoder, Hub hub,
+                           LabRepository labs, DeviceRepository deviceRepo) {
+        this.labs = labs; this.deviceRepo = deviceRepo;
         this.users = users; this.catalog = catalog; this.blocked = blocked;
         this.encoder = encoder; this.hub = hub;
+    }
+
+    /** Existing installs only had a lab name on each PC: give every such name a Lab sized to fit its seats. */
+    private void seedLabs() {
+        java.util.Map<String, int[]> need = new java.util.TreeMap<>();
+        for (Device d : deviceRepo.findAll()) {
+            if (d.lab == null || d.lab.isBlank()) continue;
+            int[] n = need.computeIfAbsent(d.lab.trim(), k -> new int[]{4, 6});
+            if (d.seatRow != null) n[0] = Math.max(n[0], d.seatRow);
+            if (d.seatCol != null) n[1] = Math.max(n[1], d.seatCol);
+        }
+        need.forEach((name, n) -> {
+            if (labs.findByNameIgnoreCase(name).isPresent()) return;
+            Lab l = new Lab();
+            l.name = name;
+            l.seatRows = Math.min(n[0], 30);
+            l.seatsPerRow = Math.min(n[1], 30);
+            labs.save(l);
+        });
     }
 
     @Override
@@ -35,6 +58,7 @@ public class DataInitializer implements ApplicationRunner {
             users.save(u);
             log.warn("Created default admin account 'admin'. CHANGE THE PASSWORD after first login.");
         }
+        seedLabs();
         if (catalog.count() == 0) {
             String[][] items = {
                 {"Visual Studio Code", "Microsoft.VisualStudioCode", "IDE"},

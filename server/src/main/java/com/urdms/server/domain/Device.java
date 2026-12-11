@@ -11,7 +11,7 @@ public class Device {
     public Long id;
     public String name;
     public String hostname;
-    /** windows | android */
+    /** Reported by the agent; "windows" (phones can no longer pair). */
     public String platform;
     public String os;
     public String ip;
@@ -22,9 +22,18 @@ public class Device {
     /** Seat map position (1-based). */
     public Integer seatRow;
     public Integer seatCol;
+    /** Username of the client account this PC is assigned to (null = unassigned). */
+    public String ownerUsername;
     @JsonIgnore
     @Column(unique = true)
     public String tokenHash;
+    /** Per-PC admin password hash (PBKDF2) required before uninstalling or disabling tamper protection. */
+    @JsonIgnore
+    public String uninstallPasswordHash;
     public Instant createdAt = Instant.now();
     public Instant lastSeen;
+
+    public boolean isTamperProtected() {
+        return uninstallPasswordHash != null && !uninstallPasswordHash.isBlank();
+    }
 }

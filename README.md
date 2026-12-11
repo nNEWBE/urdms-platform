@@ -1,7 +1,7 @@
 # URDMS: Unified Remote Device Management System
 
-URDMS monitors, views, controls and manages lab PCs and Android devices from a web, mobile or desktop console.
-It includes a Gemini-powered **JARVIS** assistant. It works on a LAN with no internet and can also run over the internet.
+URDMS monitors, views, controls and manages Windows lab PCs from a web, mobile or desktop console.
+It works on a LAN with no internet and can also run over the internet.
 
 See **[plan.md](plan.md)** for the architecture, protocol, API and roadmap.
 
@@ -10,8 +10,6 @@ server/          Core Server     Java 21 · Spring Boot · WebSocket hub · JWT/
 agent-windows/   Windows agent   Java 21 · WebRTC screen streaming · SendInput · registry scan · winget
                  (also shipped inside the Windows console app as "Device mode")
 controller-app/  Console         Flutter: Web · Android · iOS · Windows · macOS · Linux
-                 + Android agent (Kotlin, in the same app: "Device mode") · MediaProjection · WebRTC · AccessibilityService
-ai-service/      JARVIS          Python · FastAPI · Gemini function calling · approval gate · voice
 ```
 
 ---
@@ -24,8 +22,6 @@ ai-service/      JARVIS          Python · FastAPI · Gemini function calling ·
 | Console (web) | Flutter 3.x. The server serves the built web app, so browsers need nothing. |
 | Console (Windows app) | Visual Studio with the *Desktop development with C++* workload, plus Windows **Developer Mode** (Flutter plugins need symlinks) |
 | Console (Android app) | Android SDK + Windows **Developer Mode** |
-| Android agent | Android SDK, Gradle (wrapper included) |
-| JARVIS | Python 3.11+, a `GEMINI_API_KEY` for Gemini (optional; it falls back to an offline rule-based mode) |
 
 > **Windows username with a space?** Java 25's NIO fails with *"Unable to establish loopback connection"* when the
 > temp path contains a space. All `run-*.cmd` scripts already pass `-Djdk.net.unixdomain.tmpdir=%ProgramData%\URDMS\tmp`.
@@ -57,14 +53,9 @@ For a silent rollout:
 .\install-autostart.cmd        # elevated prompt: start at every logon with admin rights (needed for winget)
 ```
 
-```powershell
-# 4) JARVIS (optional)
-cd ai-service; $env:GEMINI_API_KEY="..."; $env:URDMS_SERVER="http://localhost:8080"; .\run-ai.cmd
-```
-
 ### Windows console app (one app for both roles)
 
-The Windows console can also be a managed device, like the Android app. The agent is a Java program
+The Windows console can also be a managed device. The agent is a Java program
 (its WebRTC and Win32 parts are native), so it is **bundled inside the app folder** rather than compiled
 into the .exe, and **Device mode** pairs and runs it:
 
@@ -82,12 +73,8 @@ A browser cannot be a managed device: a web page cannot inject input, list or ki
 winget or lock the workstation. The web console is a controller only.
 
 ### Android
-* **One app for both roles:** `cd controller-app; flutter build apk`. The **URDMS** app is the console, and its
-  **Device mode** screen (on the sign-in screen: *Use this phone as a managed device*) pairs the phone as a managed device.
-  Pair with a code, and enable *URDMS remote control* under Accessibility if you want touch control.
-  Android asks the device user to **Allow** screen capture for every session.
-  The console's **Mobile devices** page has an *Add mobile device* flow with a code and QR; see [docs/mobile-devices.md](docs/mobile-devices.md) for enrolment, what works on Android and a manual test list.
-* **Console app (controller):** `cd controller-app; flutter build apk`, or just open `http://SERVER:8080` in the phone browser.
+* **Console app (controller only):** `cd controller-app; flutter build apk`, or just open `http://SERVER:8080` in the phone browser.
+  Phones and tablets cannot be managed devices; only Windows PCs can be paired.
 
 ---
 
@@ -103,14 +90,27 @@ winget or lock the workstation. The web console is a controller only.
 | Software | Registry scan of installed apps (HKLM 64/32 + HKCU), **silent install from an approved winget catalog**, uninstall (MSI/quiet-uninstall aware) |
 | Student requests | Tray icon on the PC → request form → admin approves/rejects/replies/**installs** → student is notified |
 | Agent updates | **Admin → Updates**: publish the agent that ships with the Windows console, then push it to every lab PC that is not on that build. Each agent downloads it from its own server, checks the SHA-256 and restarts into it |
-| JARVIS | Text or push-to-talk voice (Gemini), spoken replies, tool calling with **human confirmation** for risky actions, offline fallback |
+| Labs and seats | Admins create labs, set rows x seats and drag PCs onto seats (picker on phones) |
+| Roles | Admin (everything), Operator, Viewer (watch only), Client (sees and controls only their own PCs); enforced in REST and WebSocket |
+| Analytics | Online over time, hours per lab, top apps, alerts, sessions (24 h / 7 d / 30 d) |
+| App updates | The Windows app shows an update pop-up and updates in place; agents update themselves when idle. Release: `python tools/bump-version.py minor` then `tools/release.sh [--deploy]` |
 | Security | BCrypt, JWT, roles (Admin / Operator-teacher / Viewer), hashed revocable device tokens, single-use pairing codes, rate limits, full audit log, command allow-list |
-| Transparency | A red "Screen viewed by …" banner on the PC and a tray icon. On Android, the system consent dialog and a notification. |
+| Transparency | A red "Screen viewed by …" banner on the PC and a tray icon. |
 
 ---
 
+### Windows Firewall (no "Allow access" pop-up)
+
+Remote sessions need inbound UDP for the agent's bundled Java. The installer (when run as administrator, `/ALLUSERS`) and `install-autostart.cmd` (as administrator) add an inbound allow rule named `URDMS Agent` and remove any saved Block rule left by a cancelled prompt. An elevated agent also re-adds it at startup. On a PC set up without admin rights, Device mode shows a hint; an administrator can fix it once with:
+
+```powershell
+netsh advfirewall firewall add rule name="URDMS Agent" dir=in action=allow program="C:\Program Files\URDMS\agent\jre\bin\javaw.exe" enable=yes profile=any
+```
+
+For a whole lab, push the same rule with Group Policy (Computer Configuration > Windows Settings > Security Settings > Windows Defender Firewall > Inbound Rules > New Rule > Program) or run the command from your deployment tool. Check with `netsh advfirewall firewall show rule name="URDMS Agent"`.
+
 ## 4a. Run it for free (no credit card)
-* **Today, from your own PC:** install **Tailscale** (free) on the server PC, lab PCs and phones, then use `http://100.x.y.z:8080` everywhere.
+* **Today, from your own PC:** install **Tailscale** (free) on the server PC, lab PCs and your phone (for the console), then use `http://100.x.y.z:8080` everywhere.
 * **Always on:** an **Azure for Students** VM (no card) running `deploy/docker-compose.prod.yml` (Caddy HTTPS + PostgreSQL + coturn) with a free **DuckDNS** name.
 
 Step-by-step guide: **[docs/free-hosting.md](docs/free-hosting.md)**.
@@ -134,5 +134,4 @@ Step-by-step guide: **[docs/free-hosting.md](docs/free-hosting.md)**.
 
 ## 5. Known limits
 * Ctrl+Alt+Del and UAC prompts can't be controlled, because the agent runs in the user session. A SYSTEM service plus a session helper is on the roadmap.
-* Android: silent install/uninstall and remote lock need **Device Owner** (Android Enterprise) provisioning. A normal install shows a prompt to the user.
-* iOS can be a **controller** only. Apple does not allow remote control of iPhones.
+* Phones and tablets (Android, iOS) are **controllers** only; they cannot be managed devices.

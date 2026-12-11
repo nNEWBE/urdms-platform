@@ -19,8 +19,7 @@ android {
         applicationId = "com.urdms.urdms_controller"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        // 26: the embedded device agent needs foreground services and notification channels.
-        minSdk = maxOf(flutter.minSdkVersion, 26)
+        minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
@@ -35,6 +34,17 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    // Store native libraries (Flutter engine, WebRTC) compressed inside the APK: a much smaller
+    // download from the website, at the cost of Android unpacking them once at install time.
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 }
@@ -47,10 +57,4 @@ kotlin {
 
 flutter {
     source = "../.."
-}
-
-// Device mode (com.urdms.agent). Same libwebrtc artifact/version as flutter_webrtc, so only one copy ships.
-dependencies {
-    implementation("io.github.webrtc-sdk:android:150.7871.09")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

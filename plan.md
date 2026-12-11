@@ -1,8 +1,7 @@
 # URDMS — Unified Remote Device Management System
 
 A LAN-first, internet-capable platform to **monitor, view, control and manage**
-Windows PCs (and Android devices) from a web, mobile or desktop controller,
-with a **JARVIS-style Gemini voice/text agent** on top.
+Windows PCs from a web, mobile or desktop controller.
 
 Primary use case: university computer labs. The teacher sees a **seat map**
 (row × seat), live thumbnails, and the foreground app of every PC. In the
@@ -23,23 +22,23 @@ click opens the live screen and takes control.
                     └──────┬─────────────────────┬──────────┘
           WSS /ws/agent    │                     │  REST /api/*
           WSS /ws/console  │                     │
-   ┌───────────────────────┴──────┐      ┌───────┴──────────────────┐
-   │ CONTROLLER (controller-app/) │◄────►│ AI SERVICE (ai-service/) │
-   │ Flutter: Web · Android ·     │ HTTP │ FastAPI + Gemini tools   │
-   │ Windows · iOS · macOS        │      │ approval gate for risky  │
-   └──────────────┬───────────────┘      └──────────────────────────┘
+   ┌───────────────────────┴──────┐              │
+   │ CONTROLLER (controller-app/) │◄─────────────┘
+   │ Flutter: Web · Android ·     │
+   │ Windows · iOS · macOS        │
+   └──────────────┬───────────────┘
                   │ WebRTC P2P  (video track + DataChannels "input")
                   │ LAN: direct host candidates · Internet: STUN/TURN
-   ┌──────────────┴───────────────┐      ┌──────────────────────────┐
-   │ WINDOWS AGENT                │      │ ANDROID AGENT            │
-   │ (agent-windows/, Java 21;    │      │ (Kotlin, inside the      │
-   │  also bundled in the console │      │  controller-app APK)     │
-   │  app folder as "Device mode")│      │                          │
-   │ webrtc-java desktop capture  │      │ MediaProjection + WebRTC │
-   │ Robot/SendInput input        │      │ AccessibilityService     │
-   │ OSHI stats · JNA registry    │      │ gestures                 │
-   │ winget install/uninstall     │      │                          │
-   └──────────────────────────────┘      └──────────────────────────┘
+   ┌──────────────┴───────────────┐
+   │ WINDOWS AGENT                │
+   │ (agent-windows/, Java 21;    │
+   │  also bundled in the console │
+   │  app folder as "Device mode")│
+   │ webrtc-java desktop capture  │
+   │ Robot/SendInput input        │
+   │ OSHI stats · JNA registry    │
+   │ winget install/uninstall     │
+   └──────────────────────────────┘
 ```
 
 ### Design rules
@@ -47,13 +46,9 @@ click opens the live screen and takes control.
    WebRTC. If no direct path exists, it falls back to a self-hosted TURN relay (coturn).
 2. **The server only relays signaling.** It is the single authority for auth,
    permissions and the audit log.
-3. **The AI never touches an OS.** It calls typed, allow-listed tools on the
-   Core Server REST API. Destructive actions (uninstall, shutdown, restart) return
-   `PENDING_CONFIRMATION`, and a human must confirm them in the UI.
-4. **No stealth mode.** While a remote session is active, the agent always shows
+3. **No stealth mode.** While a remote session is active, the agent always shows
    a visible "Being viewed by …" banner and a tray icon.
-5. **LAN-first.** The whole stack runs on one lab PC with no internet. Gemini
-   voice is the only feature that needs internet.
+4. **LAN-first.** The whole stack runs on one lab PC with no internet.
 
 ---
 
@@ -63,11 +58,9 @@ click opens the live screen and takes control.
 |---|---|
 | Core Server | Java 21, Spring Boot 3.5, Spring Security (JWT), Spring WebSocket, Spring Data JPA, H2 file DB (default) / PostgreSQL (profile `postgres`), JmDNS (LAN discovery) |
 | Windows Agent | Java 21, webrtc-java (libwebrtc), JNA (Win32), OSHI (system stats), Java-WebSocket, Jackson |
-| Controller | Flutter 3 (Dart), flutter_webrtc, web_socket_channel, http, shared_preferences, record (voice) |
-| Android Agent | Kotlin, Android WebRTC SDK, MediaProjection, AccessibilityService, OkHttp WebSocket |
-| AI Service | Python 3.12, FastAPI, google-genai (Gemini), httpx |
+| Controller | Flutter 3 (Dart), flutter_webrtc, web_socket_channel, http, shared_preferences |
 | Infra | Docker Compose: postgres, coturn (optional) |
-| Build | Maven (Java), Gradle (Android), Flutter CLI, pip |
+| Build | Maven (Java), Flutter CLI |
 
 ---
 
@@ -78,7 +71,7 @@ All WebSocket messages are JSON: `{"type": "...", ...}`.
 ### Agent ⇄ Server (`/ws/agent?token=<deviceToken>`)
 | type | direction | fields |
 |---|---|---|
-| `hello` | A→S | `hostname, os, platform (windows/android), agentVersion, ip` |
+| `hello` | A→S | `hostname, os, platform (windows), agentVersion, ip` |
 | `heartbeat` | A→S | `cpu, ramUsed, ramTotal, uptime, foregroundApp, foregroundTitle` |
 | `thumbnail` | A→S | `jpeg` (base64, ~320 px wide) |
 | `command` | S→A | `commandId, action, args{}` |
@@ -140,11 +133,10 @@ Roles: `ADMIN` (everything) · `OPERATOR` (view, control, safe commands) · `VIE
 | 1 | Core Server: auth, pairing, devices, WS hub, commands, audit, catalog, blocklist, requests, mDNS | ✅ |
 | 2 | Windows Agent: pairing, heartbeat, thumbnails, foreground app, commands, winget | ✅ |
 | 3 | Remote desktop: WebRTC screen + DataChannel input, session banner | ✅ |
-| 4 | Controller (Flutter): login, seat map, live thumbnails, alerts, device detail, remote view, catalog, requests, audit, JARVIS | ✅ Web verified. Windows/Android builds need Developer Mode (+ Visual Studio C++ for Windows) |
-| 5 | AI Service: Gemini tool calling + approval gate + voice (push-to-talk) + offline fallback | ✅ offline mode verified; Gemini path needs `GEMINI_API_KEY` |
-| 6 | Android Agent: pairing, heartbeat, MediaProjection screen share, gesture control | ✅ APK builds; not yet tested on a device |
+| 4 | Controller (Flutter): login, seat map, live thumbnails, alerts, device detail, remote view, catalog, requests, audit | ✅ Web verified. Windows/Android builds need Developer Mode (+ Visual Studio C++ for Windows) |
+| 5 | AI service (JARVIS) | removed |
+| 6 | Android agent (phones as managed devices) | removed; Android is a console only |
 | 7 | Internet mode: coturn + server on VPS + TLS reverse proxy | docs + compose ready |
-| 8 | LangGraph multi-step workflows, memory | next |
 | 9 | Windows service (SYSTEM) + secure-desktop/UAC control, MSI via jpackage, code signing | next |
 | 10 | File transfer, multi-monitor picker, session recording (with notice) | next |
 
@@ -157,8 +149,7 @@ See `README.md` for full commands. Short version:
 1. `server/` → `mvn spring-boot:run` → http://localhost:8080 (default admin `admin` / `admin123`; change it right after first login).
 2. In the web console: **Devices → Add device** shows a 6-digit pairing code.
 3. On each lab PC: `agent-windows/` → `mvn package` → `run-agent.cmd`, then enter the server URL and code once.
-4. `ai-service/` → set `GEMINI_API_KEY` and `URDMS_SERVER`, then `uvicorn app.main:app --port 8090`.
-5. Flutter controller: `flutter run -d chrome` (or `-d android`, `-d windows`).
+4. Flutter controller: `flutter run -d chrome` (or `-d android`, `-d windows`).
 
 ---
 
@@ -168,7 +159,7 @@ See `README.md` for full commands. Short version:
 |---|---|---|
 | Web (Chrome/Edge/Firefox/Safari) | ✅ Flutter web, served by the server | ❌ a browser cannot inject input or manage processes |
 | Windows | ✅ web console; native Flutter build needs Visual Studio "Desktop C++" workload | ✅ Java agent, standalone or bundled in the console app ("Device mode") |
-| Android | ✅ Flutter APK | ✅ Kotlin agent (MediaProjection consent per session; Accessibility for touch) |
+| Android | ✅ Flutter APK | ❌ not supported (removed) |
 | iOS | ✅ Flutter (build on macOS) | ❌ (Apple doesn't allow it; view-only via ReplayKit later) |
 | macOS / Linux | ✅ web / Flutter | Possible later (webrtc-java supports both) |
 
@@ -193,7 +184,7 @@ product for **public users** (connect by ID, like AnyDesk or TeamViewer) and **i
 
 ```
             ┌──────────────── CLOUD / ON-PREM CONTROL PLANE ─────────────────┐
-            │  Keycloak (SSO, MFA)   API (Spring Boot, Java 21)  AI (LangGraph)│
+            │  Keycloak (SSO, MFA)   API (Spring Boot, Java 21)               │
             │  PostgreSQL · Redis · NATS · ClickHouse · S3/MinIO              │
             │  Signaling/Presence gateway (Go)    Relay/TURN edge (Go, global)│
             └───────────────┬──────────────────────────────┬─────────────────┘
@@ -201,7 +192,7 @@ product for **public users** (connect by ID, like AnyDesk or TeamViewer) and **i
      ┌──────────────────────┴──────┐   P2P WebRTC (E2E)   ┌┴──────────────────────────┐
      │ CLIENT APPS (viewer)        │◄────────────────────►│ AGENTS (controlled)       │
      │ Flutter UI + Rust core      │  H.264/H.265/AV1     │ Rust service (Win/mac/Lx) │
-     │ Win·mac·Linux·Android·iOS   │  + data channels     │ Kotlin (Android + Knox)   │
+     │ Win·mac·Linux·Android·iOS   │  + data channels     │                           │
      │ Web admin portal (React)    │                      │                           │
      └─────────────────────────────┘                      └───────────────────────────┘
 ```
@@ -215,7 +206,6 @@ product for **public users** (connect by ID, like AnyDesk or TeamViewer) and **i
 | Encoding | Hardware H.264 / H.265 / AV1 (NVENC, QSV, AMF, VideoToolbox, VAAPI), VP9 fallback | Low latency, low CPU |
 | Transport | libwebrtc via Rust bindings (e.g. LiveKit `webrtc` crate) | Browser-compatible P2P, DTLS-SRTP |
 | Agent install/update | Signed MSI/MSIX (WiX), **EV code signing**, signed delta auto-update | SmartScreen / antivirus trust |
-| Android agent | Kotlin: MediaProjection + Accessibility (public) · **Samsung Knox Remote Support SDK** · **Android Enterprise Device Owner + Android Management API** (institutions) | Real control on Samsung; silent install, lock, wipe, policy |
 | iOS | View-only (ReplayKit broadcast) + MDM via Apple Business Manager | Apple forbids remote control |
 | Viewer apps | **Flutter UI + Rust core** via `flutter_rust_bridge` | One UI for 5 platforms; Rust core shared with the agent (decode, GPU render, input, file transfer, crypto) |
 | Admin portal | **React + TypeScript (Next.js)** | Large data grids, SSO redirects, fast load; browser viewer uses native WebRTC |
@@ -230,7 +220,6 @@ product for **public users** (connect by ID, like AnyDesk or TeamViewer) and **i
 | Identity | **Keycloak** (or Zitadel): OIDC + SAML SSO (Google Workspace, Entra ID), MFA, realm per org | Institutional sales requirement |
 | Device identity | Per-device Ed25519 keys, certificates from step-ca, mTLS | Strong, revocable device trust |
 | Encryption | WebRTC DTLS-SRTP + key fingerprint verification (E2E) | Relay cannot see screens |
-| AI (JARVIS) | Python + **LangGraph**, **Gemini Live API** (real-time voice), URDMS exposed as an **MCP server**, approval gate kept | Multi-step workflows, any AI client |
 | Deployment | SaaS: Kubernetes + Helm, Cloudflare front · On-prem: single box (Docker Compose / k3s), works fully offline | Differentiator for labs |
 | Observability | OpenTelemetry, Prometheus, Grafana, Loki | Ops |
 | Billing | Stripe (international) + SSLCommerz / bKash (Bangladesh); per-device / per-seat licences | Revenue |
@@ -243,8 +232,6 @@ product for **public users** (connect by ID, like AnyDesk or TeamViewer) and **i
 | Spring Boot server | ✅ Keep and evolve (PostgreSQL, Keycloak, multi-tenancy) |
 | Protocol, roles, audit, pairing, catalog, requests | ✅ Keep the concepts |
 | Flutter console UI | ✅ Keep for viewer apps; add the Rust core |
-| AI service | ✅ Keep; add LangGraph, Gemini Live, MCP |
-| Kotlin Android agent | ✅ Keep; add Knox and Device Owner |
 | Java Windows agent | 🔁 Replace with Rust (biggest single upgrade) |
 | Flutter web admin | 🔁 Replace with React/Next.js portal |
 | Hand-rolled JWT, H2 | 🔁 Replace with Keycloak and PostgreSQL |
@@ -257,7 +244,7 @@ product for **public users** (connect by ID, like AnyDesk or TeamViewer) and **i
 | v2.2 | Connect-by-ID, global relay, end-to-end encryption | Usable by the public over the internet |
 | v2.3 | Keycloak SSO, multi-tenancy, PostgreSQL RLS | Sellable to institutions |
 | v2.4 | Flutter + Rust viewers, React admin portal | Polished clients |
-| v2.5 | Android Knox / Device Owner, macOS agent, Gemini Live JARVIS, billing | Feature-complete product |
+| v2.5 | macOS agent, billing | Feature-complete product |
 | v2.6 | Code signing, auto-update, monitoring, compliance | Production-ready |
 
 Estimate: 4–6 engineers, 9–12 months for a solid v2.0.

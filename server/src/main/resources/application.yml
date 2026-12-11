@@ -8,8 +8,8 @@ spring:
     name: urdms-server
   servlet:
     multipart:
-      max-file-size: 100MB
-      max-request-size: 105MB
+      max-file-size: 600MB
+      max-request-size: 610MB
   datasource:
     url: ${URDMS_DB_URL:jdbc:h2:file:./data/urdms;AUTO_SERVER=TRUE}
     username: ${URDMS_DB_USER:sa}

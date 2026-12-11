@@ -13,7 +13,6 @@ controller-app/.flutter-plugins*
 server/data/
 server/*.log
 agent-windows/dev-home/
-ai-service/*.log
 *.env
 **/hs_err_pid*.log
 **/replay_pid*.log

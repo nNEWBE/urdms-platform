@@ -15,34 +15,11 @@ public class LiveState {
     public volatile String thumbnail;
     public volatile Instant thumbnailAt;
     public volatile int activeSessions;
+    /** Last time anything arrived from the agent; the watchdog drops agents that go silent (power cut, cable pulled). */
+    public volatile long lastMsgAt;
+    /** Owner username, mirrored from the device row so the hub can filter without a database lookup. */
+    public volatile String owner;
+    /** Lab name mirrored from the device row (for per-lab analytics without a database lookup). */
+    public volatile String lab;
 
-    // Enterprise mobile operational telemetry & compliance posture (populated without screen capture)
-    public volatile Integer batteryLevel;
-    public volatile Boolean charging;
-    public volatile String chargeSource;
-    public volatile Double batteryTempC;
-    public volatile String thermalStatus;
-    public volatile Long storageUsed;
-    public volatile Long storageTotal;
-    public volatile Boolean screenInteractive;
-    public volatile Boolean powerSaveMode;
-    public volatile String networkType;
-    public volatile Boolean networkMetered;
-    public volatile Boolean vpnActive;
-    public volatile String managementMode;
-    public volatile String securityPatch;
-    public volatile Boolean deviceEncrypted;
-    public volatile Boolean screenLockEnforced;
-    public volatile Boolean usageAccessGranted;
-    public volatile Boolean accessibilityEnabled;
-    public volatile Boolean securityLoggingActive;
-    public volatile Boolean networkLoggingActive;
-    public volatile String telemetryMode;
-    public volatile Instant lastTelemetryAt;
-
-    /** Optional mobile-agent telemetry (Android): battery %, charging, network type, phone|tablet, accessibility control on. */
-    public volatile Integer battery;
-    public volatile String network;
-    public volatile String formFactor;
-    public volatile Boolean controlEnabled;
 }

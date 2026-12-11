@@ -13,6 +13,8 @@ public final class AgentConfig {
     public String token;
     public long deviceId;
     public boolean allowExit;
+    /** Start this agent at logon after a restart (see {@link Autostart}). On unless turned off. */
+    public boolean autoStart = true;
 
     private static Path dir() {
         String override = System.getenv("URDMS_AGENT_HOME");
@@ -44,6 +46,7 @@ public final class AgentConfig {
             c.token = p.getProperty("token");
             c.deviceId = Long.parseLong(p.getProperty("deviceId", "0"));
             c.allowExit = Boolean.parseBoolean(p.getProperty("allowExit", "false"));
+            c.autoStart = Boolean.parseBoolean(p.getProperty("autoStart", "true"));
         }
         return c;
     }
@@ -54,6 +57,7 @@ public final class AgentConfig {
         p.setProperty("token", token);
         p.setProperty("deviceId", String.valueOf(deviceId));
         p.setProperty("allowExit", String.valueOf(allowExit));
+        p.setProperty("autoStart", String.valueOf(autoStart));
         Files.createDirectories(file().getParent());
         try (OutputStream out = Files.newOutputStream(file())) {
             p.store(out, "URDMS agent - keep this file private (contains the device token)");

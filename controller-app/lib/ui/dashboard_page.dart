@@ -20,7 +20,6 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   String? _lab;
-  String? _platform; // null = all, 'windows' or 'android'
   String _query = '';
   bool _seatView = true;
 
@@ -30,13 +29,12 @@ class _DashboardPageState extends State<DashboardPage> {
       listenable: Live.I,
       builder: (context, _) {
         final all = Live.I.sortedDevices;
-        final labs = all.map((d) => (d['lab'] ?? 'Lab 1').toString()).toSet().toList()..sort();
+        final labs = all.map((d) => (d['lab'] ?? 'No lab').toString()).toSet().toList()..sort();
         if (_lab != null && !labs.contains(_lab)) _lab = null;
         final list = all.where((d) {
-          if (_lab != null && (d['lab'] ?? 'Lab 1') != _lab) return false;
-          if (_platform != null && (d['platform'] ?? 'windows').toString().toLowerCase() != _platform) return false;
+          if (_lab != null && (d['lab'] ?? 'No lab') != _lab) return false;
           if (_query.isEmpty) return true;
-          final hay = '${d['name']} ${d['hostname']} ${d['ip']} ${d['foregroundApp']} ${d['platform']} ${d['managementMode']} ${d['id']}'.toLowerCase();
+          final hay = '${d['name']} ${d['hostname']} ${d['ip']} ${d['foregroundApp']} ${d['id']}'.toLowerCase();
           return hay.contains(_query);
         }).toList();
         final online = list.where((d) => d['online'] == true).length;
@@ -55,8 +53,6 @@ class _DashboardPageState extends State<DashboardPage> {
                   'Lab Monitor',
                   subtitle: list.isEmpty ? 'Waiting for devices' : '$online of ${list.length} devices online',
                   actions: [
-                    if (Api.I.isAdmin)
-                      AppButton('Mobile policy', icon: Icons.shield_outlined, variant: BtnVariant.outline, compact: narrow, onPressed: () => showMobilePolicyDialog(context)),
                     if (Api.I.isAdmin)
                       AppButton('Add device', icon: Icons.add_rounded, compact: narrow, onPressed: () => showPairingDialog(context, _lab)),
                   ],
@@ -83,11 +79,9 @@ class _DashboardPageState extends State<DashboardPage> {
                 _FilterBar(
                   labs: labs,
                   lab: _lab,
-                  platform: _platform,
                   seatView: _seatView,
                   onQuery: (v) => setState(() => _query = v.toLowerCase().trim()),
                   onLab: (v) => setState(() => _lab = v),
-                  onPlatform: (v) => setState(() => _platform = v),
                   onView: (v) => setState(() => _seatView = v),
                 ),
                 const SizedBox(height: 16),
@@ -124,13 +118,11 @@ class _DashboardPageState extends State<DashboardPage> {
 class _FilterBar extends StatelessWidget {
   final List<String> labs;
   final String? lab;
-  final String? platform;
   final bool seatView;
   final ValueChanged<String> onQuery;
   final ValueChanged<String?> onLab;
-  final ValueChanged<String?> onPlatform;
   final ValueChanged<bool> onView;
-  const _FilterBar({required this.labs, required this.lab, required this.platform, required this.seatView, required this.onQuery, required this.onLab, required this.onPlatform, required this.onView});
+  const _FilterBar({required this.labs, required this.lab, required this.seatView, required this.onQuery, required this.onLab, required this.onView});
 
   @override
   Widget build(BuildContext context) {
@@ -155,14 +147,8 @@ class _FilterBar extends StatelessWidget {
               ],
             ]),
           );
-    final platforms = Row(mainAxisSize: MainAxisSize.min, children: [
-      for (final p in const [(null, 'All devices'), ('windows', 'PCs'), ('android', 'Mobile')]) ...[
-        ChoiceChip(label: Text(p.$2), selected: platform == p.$1, onSelected: (_) => onPlatform(p.$1)),
-        const SizedBox(width: 8),
-      ],
-    ]);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Wrap(spacing: 12, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [search, toggle, platforms]),
+      Wrap(spacing: 12, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [search, toggle]),
       if (chips != null) ...[const SizedBox(height: 12), chips],
     ]);
   }
@@ -244,7 +230,7 @@ class _SeatMap extends StatelessWidget {
   Widget build(BuildContext context) {
     final byLab = <String, List<Map<String, dynamic>>>{};
     for (final d in devices) {
-      byLab.putIfAbsent((d['lab'] ?? 'Lab 1').toString(), () => []).add(d);
+      byLab.putIfAbsent((d['lab'] ?? 'No lab').toString(), () => []).add(d);
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       for (final e in byLab.entries) ...[
@@ -265,8 +251,10 @@ class _SeatMap extends StatelessWidget {
   Widget _labGrid(BuildContext context, List<Map<String, dynamic>> list) {
     final seated = list.where((d) => d['seatRow'] != null && d['seatCol'] != null).toList();
     final unseated = list.where((d) => d['seatRow'] == null || d['seatCol'] == null).toList();
-    final maxRow = seated.fold<int>(0, (m, d) => (d['seatRow'] as int) > m ? d['seatRow'] as int : m);
-    final maxCol = seated.fold<int>(0, (m, d) => (d['seatCol'] as int) > m ? d['seatCol'] as int : m);
+    // The lab's own layout (Labs page) sets the grid; PCs placed outside it (old data) still extend it.
+    final layout = Live.I.labNamed(list.isEmpty ? null : list.first['lab']?.toString());
+    final maxRow = seated.fold<int>((layout?['rows'] as int?) ?? 0, (m, d) => (d['seatRow'] as int) > m ? d['seatRow'] as int : m);
+    final maxCol = seated.fold<int>((layout?['seats'] as int?) ?? 0, (m, d) => (d['seatCol'] as int) > m ? d['seatCol'] as int : m);
     // One device per seat; prefer the online one. Others with the same seat are shown as conflicts.
     final at = <String, Map<String, dynamic>>{};
     for (final d in seated) {
@@ -446,8 +434,8 @@ class _DeviceTileState extends State<DeviceTile> with SingleTickerProviderStateM
                   child: Stack(fit: StackFit.expand, children: [
                     Container(color: const Color(0xFF05070C)),
                     if (online)
-                      ValueListenableBuilder<Uint8List?>(
-                        valueListenable: Live.I.thumb(id),
+                      ThumbBuilder(
+                        id: id,
                         builder: (_, img, _) => AnimatedSwitcher(
                           duration: kMed,
                           child: img == null
@@ -533,18 +521,7 @@ class _DeviceTileState extends State<DeviceTile> with SingleTickerProviderStateM
                       style: context.tt.bodySmall?.copyWith(color: alert != null ? p.danger : cs.onSurfaceVariant),
                       overflow: TextOverflow.ellipsis,
                     ),
-                    if (online && isMobileDevice(d)) ...[
-                      const SizedBox(height: 8),
-                      Row(children: [
-                        Icon(Icons.smartphone_rounded, size: 14, color: cs.outline),
-                        const SizedBox(width: 6),
-                        Text(batteryOf(d) != null ? '${batteryOf(d)}%' : '-', style: context.tt.labelSmall?.copyWith(color: cs.outline)),
-                        const SizedBox(width: 6),
-                        Expanded(child: MiniBar((batteryOf(d) ?? 0) / 100, height: 5)),
-                        if (networkOf(d) != null) ...[const SizedBox(width: 12), Text(networkOf(d)!, style: context.tt.labelSmall?.copyWith(color: cs.outline))],
-                        if (d['managementMode'] != null) ...[const SizedBox(width: 12), Icon(Icons.shield_outlined, size: 12, color: cs.outline), const SizedBox(width: 3), Text('${d['managementMode']}', style: context.tt.labelSmall?.copyWith(color: cs.outline))],
-                      ]),
-                    ] else if (online) ...[
+                    if (online) ...[
                       const SizedBox(height: 8),
                       Row(children: [
                         Text('CPU', style: context.tt.labelSmall?.copyWith(color: cs.outline)),
@@ -595,17 +572,12 @@ class _DeviceRow extends StatelessWidget {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(deviceLabel(d), style: context.tt.titleSmall),
                 const SizedBox(height: 2),
-                Text('${d['lab'] ?? ''} · ${d['ip'] ?? '-'} · ${online ? (d['foregroundApp'] ?? 'idle') : 'offline'}',
+                Text('${d['lab'] ?? 'No lab'} · ${d['ip'] ?? '-'} · ${online ? (d['foregroundApp'] ?? 'idle') : 'offline'}',
                     style: context.tt.bodySmall, overflow: TextOverflow.ellipsis),
                 if (alert != null) Text(alert, style: TextStyle(fontSize: 12.5, color: context.pal.danger, fontWeight: FontWeight.w600)),
               ]),
             ),
-            if (online && isMobileDevice(d))
-              SizedBox(
-                width: 84,
-                child: Text('${batteryOf(d) ?? '-'}%', textAlign: TextAlign.end, style: context.mono(size: 12)),
-              )
-            else if (online)
+            if (online)
               SizedBox(
                 width: 84,
                 child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -623,121 +595,39 @@ class _DeviceRow extends StatelessWidget {
   }
 }
 
-/// Admin dialog to configure enterprise mobile monitoring scope and the OS privacy mode.
-Future<void> showMobilePolicyDialog(BuildContext context) async {
-  final current = await guard(context, () => Api.I.monitoringPolicy());
-  if (current == null || !context.mounted) return;
-  bool telemetry = current['telemetryEnabled'] ?? true;
-  bool activity = current['activityLoggingEnabled'] ?? true;
-  bool security = current['securityLogsEnabled'] ?? true;
-  bool network = current['networkMetadataEnabled'] ?? false;
-  String privacyMode = (current['privacyMode'] ?? 'STANDARD').toString();
-  final hbCtl = TextEditingController(text: '${current['heartbeatIntervalSec'] ?? 10}');
-  final batchCtl = TextEditingController(text: '${current['activityBatchIntervalSec'] ?? 30}');
-  final retCtl = TextEditingController(text: '${current['retentionHours'] ?? 168}');
-
-  await showDialog(
-    context: context,
-    builder: (c) => StatefulBuilder(
-      builder: (c, setState) => AlertDialog(
-        title: const Text('Enterprise Mobile Monitoring Policy'),
-        content: SizedBox(
-          width: 460,
-          child: SingleChildScrollView(
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Text(
-                'Uses official Android Enterprise & UsageStats frameworks without initializing screen-sharing notifications.',
-                style: TextStyle(fontSize: 12),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                dense: true,
-                title: const Text('Operational telemetry'),
-                subtitle: const Text('Battery, RAM, storage, thermal, connectivity'),
-                value: telemetry,
-                onChanged: (v) => setState(() => telemetry = v),
-              ),
-              SwitchListTile(
-                dense: true,
-                title: const Text('Activity logs (UsageStatsManager)'),
-                subtitle: const Text('App foreground/background & screen state transitions'),
-                value: activity,
-                onChanged: (v) => setState(() => activity = v),
-              ),
-              SwitchListTile(
-                dense: true,
-                title: const Text('Security audit logs (Device Owner)'),
-                subtitle: const Text('OS keyguard, ADB & cert events via DevicePolicyManager'),
-                value: security,
-                onChanged: (v) => setState(() => security = v),
-              ),
-              SwitchListTile(
-                dense: true,
-                title: const Text('Network metadata (Device Owner)'),
-                subtitle: const Text('DNS/connection metadata only (zero packet payload)'),
-                value: network,
-                onChanged: (v) => setState(() => network = v),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue: privacyMode,
-                decoration: const InputDecoration(labelText: 'OS Privacy Minimization Mode'),
-                items: const [
-                  DropdownMenuItem(value: 'STANDARD', child: Text('STANDARD — Package names & app labels')),
-                  DropdownMenuItem(value: 'HASH_PACKAGES', child: Text('HASH_PACKAGES — SHA-256 anonymized packages')),
-                  DropdownMenuItem(value: 'MINIMAL', child: Text('MINIMAL — Operational health & posture only')),
-                ],
-                onChanged: (v) => setState(() => privacyMode = v ?? 'STANDARD'),
-              ),
-              const SizedBox(height: 10),
-              Row(children: [
-                Expanded(child: TextField(controller: hbCtl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Telemetry (s)'))),
-                const SizedBox(width: 8),
-                Expanded(child: TextField(controller: batchCtl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Batch (s)'))),
-                const SizedBox(width: 8),
-                Expanded(child: TextField(controller: retCtl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Retention (h)'))),
-              ]),
-            ]),
-          ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () async {
-              final r = await guard(c, () => Api.I.updateMonitoringPolicy({
-                    'telemetryEnabled': telemetry,
-                    'activityLoggingEnabled': activity,
-                    'securityLogsEnabled': security,
-                    'networkMetadataEnabled': network,
-                    'privacyMode': privacyMode,
-                    'heartbeatIntervalSec': int.tryParse(hbCtl.text) ?? 10,
-                    'activityBatchIntervalSec': int.tryParse(batchCtl.text) ?? 30,
-                    'retentionHours': int.tryParse(retCtl.text) ?? 168,
-                  }), success: 'Policy saved & pushed to managed devices');
-              if (r != null && c.mounted) Navigator.pop(c);
-            },
-            child: const Text('Save & apply'),
-          ),
-        ],
-      ),
-    ),
-  );
-}
-
-/// Generates a one-time pairing code for a new PC (optionally pre-assigned to a seat).
+/// Generates a one-time pairing code for a new PC (optionally pre-assigned to a lab and seat).
 Future<void> showPairingDialog(BuildContext context, String? lab) async {
-  final labCtl = TextEditingController(text: lab ?? 'Lab 1');
+  await Live.I.loadLabs();
+  final labs = [for (final l in Live.I.labs) l['name'].toString()];
+  final newLab = TextEditingController();
+  String? picked = labs.contains(lab) ? lab : (labs.isNotEmpty ? labs.first : null);
   final rowCtl = TextEditingController();
   final colCtl = TextEditingController();
   Map<String, dynamic>? code;
+  if (!context.mounted) return;
   await showAppDialog<void>(
     context,
     title: 'Add a device',
     description: 'Generate a one-time code, then enter it in the URDMS agent on the PC.',
     body: StatefulBuilder(builder: (c, setState) {
       if (code == null) {
+        const newOpt = '\u0000new';
         return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          AppField('Lab / room', controller: labCtl),
+          Text('Lab / room', style: c.tt.labelMedium?.copyWith(color: c.cs.onSurface)),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<String>(
+            initialValue: picked ?? newOpt,
+            isExpanded: true,
+            items: [
+              for (final n in labs) DropdownMenuItem(value: n, child: Text(n)),
+              const DropdownMenuItem(value: newOpt, child: Text('New lab…')),
+            ],
+            onChanged: (v) => setState(() => picked = v == newOpt ? null : v),
+          ),
+          if (picked == null) ...[
+            const SizedBox(height: 12),
+            AppField('New lab name', controller: newLab, autofocus: true),
+          ],
           const SizedBox(height: 12),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(child: AppField('Row (optional)', controller: rowCtl, keyboardType: TextInputType.number)),
@@ -748,12 +638,20 @@ Future<void> showPairingDialog(BuildContext context, String? lab) async {
           Align(
             alignment: Alignment.centerRight,
             child: AppButton('Generate code', onPressed: () async {
+              final name = (picked ?? newLab.text).trim();
+              if (name.isEmpty) {
+                toast(c, 'Choose or name a lab first', error: true);
+                return;
+              }
               final r = await guard(c, () => Api.I.post('/api/pairing-codes', {
-                    'lab': labCtl.text.trim(),
+                    'lab': name,
                     'seatRow': int.tryParse(rowCtl.text),
                     'seatCol': int.tryParse(colCtl.text),
                   }));
-              if (r != null) setState(() => code = Map<String, dynamic>.from(r));
+              if (r != null) {
+                Live.I.loadLabs();
+                setState(() => code = Map<String, dynamic>.from(r));
+              }
             }),
           ),
         ]);

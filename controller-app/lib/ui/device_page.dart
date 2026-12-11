@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import '../core/api.dart';
 import '../core/file_save.dart';
 import '../core/live.dart';
+import 'files_tab.dart';
+import 'software_tab.dart';
 import 'remote_page.dart';
 import 'kit.dart';
 import 'theme.dart';
@@ -39,47 +41,118 @@ class _DevicePageState extends State<DevicePage> {
   }
 
   Future<void> _message() async {
-    final mobile = isMobileDevice(Live.I.devices[id] ?? {});
-    final t = await prompt(context, mobile ? 'Send message to device' : 'Send message to PC', label: 'Message', maxLines: 3);
+    final t = await prompt(context, 'Send message to PC', label: 'Message', maxLines: 3);
     if (t != null && t.trim().isNotEmpty) _cmd('message', args: {'text': t.trim(), 'from': Api.I.username});
   }
 
   Future<void> _edit(Map<String, dynamic> d) async {
     final name = TextEditingController(text: d['name'] ?? '');
-    final lab = TextEditingController(text: d['lab'] ?? '');
     final row = TextEditingController(text: d['seatRow']?.toString() ?? '');
     final col = TextEditingController(text: d['seatCol']?.toString() ?? '');
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('Edit device'),
-        content: SizedBox(
-          width: 380,
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            TextField(controller: name, decoration: const InputDecoration(labelText: 'Display name')),
-            const SizedBox(height: 10),
-            TextField(controller: lab, decoration: const InputDecoration(labelText: 'Lab / room')),
-            const SizedBox(height: 10),
-            Row(children: [
-              Expanded(child: TextField(controller: row, decoration: const InputDecoration(labelText: 'Row'), keyboardType: TextInputType.number)),
-              const SizedBox(width: 10),
-              Expanded(child: TextField(controller: col, decoration: const InputDecoration(labelText: 'Seat'), keyboardType: TextInputType.number)),
-            ]),
+    String? lab = d['lab'] as String?;
+    String? owner = d['ownerUsername'] as String?;
+    List<String> clients = [];
+    try {
+      final us = await Api.I.get('/api/users') as List;
+      clients = [for (final u in us) if (u['role'] == 'USER') u['username'].toString()];
+    } catch (_) {}
+    if (!mounted) return;
+    final labNames = [for (final l in Live.I.labs) l['name'].toString()];
+    if (lab != null && !labNames.contains(lab)) labNames.add(lab);
+    final ok = await showAppDialog<bool>(
+      context,
+      title: 'Edit PC',
+      description: 'Name, lab and seat. To move PCs around visually use Labs.',
+      body: StatefulBuilder(
+        builder: (c, set) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          AppField('Display name', controller: name),
+          const SizedBox(height: 12),
+          Text('Lab', style: c.tt.labelMedium?.copyWith(color: c.cs.onSurface)),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<String?>(
+            initialValue: lab,
+            isExpanded: true,
+            items: [
+              const DropdownMenuItem<String?>(value: null, child: Text('No lab')),
+              for (final n in labNames) DropdownMenuItem<String?>(value: n, child: Text(n)),
+            ],
+            onChanged: (v) => set(() => lab = v),
+          ),
+          const SizedBox(height: 12),
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(child: AppField('Row', controller: row, keyboardType: TextInputType.number)),
+            const SizedBox(width: 12),
+            Expanded(child: AppField('Seat', controller: col, keyboardType: TextInputType.number)),
           ]),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
-        ],
+          const SizedBox(height: 12),
+          Text('Assigned to', style: c.tt.labelMedium?.copyWith(color: c.cs.onSurface)),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<String?>(
+            initialValue: clients.contains(owner) ? owner : null,
+            isExpanded: true,
+            items: [
+              const DropdownMenuItem<String?>(value: null, child: Text('Nobody (staff only)')),
+              for (final u in clients) DropdownMenuItem<String?>(value: u, child: Text(u)),
+            ],
+            onChanged: (v) => set(() => owner = v),
+          ),
+        ]),
       ),
+      actions: [
+        Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c, false))),
+        Builder(builder: (c) => AppButton('Save', onPressed: () => Navigator.pop(c, true))),
+      ],
     );
     if (ok == true && mounted) {
       await guard(context, () => Api.I.put('/api/devices/$id', {
             'name': name.text,
-            'lab': lab.text,
+            'lab': lab ?? '',
             'seatRow': int.tryParse(row.text) ?? 0,
             'seatCol': int.tryParse(col.text) ?? 0,
+            'owner': owner ?? '',
           }), success: 'Saved');
+    }
+  }
+
+  Future<void> _tamperPassword(Map<String, dynamic> d) async {
+    final currentlyOn = d['tamperProtected'] == true;
+    final p1 = TextEditingController();
+    final p2 = TextEditingController();
+    try {
+      final result = await showAppDialog<String>(
+        context,
+        title: currentlyOn ? 'Uninstall password' : 'Set uninstall password',
+        description: 'Students will need this password to uninstall URDMS, turn off device protection, or unpair ${deviceLabel(d)}.',
+        width: 440,
+        body: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          AppField(currentlyOn ? 'New uninstall password' : 'Uninstall password',
+              controller: p1, obscure: true, autofocus: true, hint: '4–128 characters'),
+          const SizedBox(height: 12),
+          AppField('Confirm password', controller: p2, obscure: true),
+        ]),
+        actions: [
+          if (currentlyOn)
+            Builder(builder: (c) => AppButton('Remove', variant: BtnVariant.destructive, onPressed: () => Navigator.pop(c, ''))),
+          Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c))),
+          Builder(builder: (c) => AppButton('Save', onPressed: () {
+            if (p1.text.length < 4 || p1.text.length > 128) {
+              toast(c, 'Password must be 4–128 characters', error: true);
+              return;
+            }
+            if (p1.text != p2.text) {
+              toast(c, 'Passwords do not match', error: true);
+              return;
+            }
+            Navigator.pop(c, p1.text);
+          })),
+        ],
+      );
+      if (result == null || !mounted) return;
+      final label = result.isEmpty ? 'Uninstall password removed' : 'Uninstall password saved';
+      await guard(context, () => Api.I.put('/api/devices/$id/tamper-protection', {'password': result}), success: label);
+    } finally {
+      p1.dispose();
+      p2.dispose();
     }
   }
 
@@ -104,13 +177,12 @@ class _DevicePageState extends State<DevicePage> {
         }
         final online = d['online'] == true;
         final wide = MediaQuery.sizeOf(context).width >= 900;
-        final mobile = isMobileDevice(d);
         final info = _InfoPanel(d: d);
         final actions = Wrap(spacing: 8, runSpacing: 8, children: [
           AppButton('View screen',
               icon: Icons.visibility_rounded,
               onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false))) : null),
-          if (Api.I.isOperator)
+          if (Api.I.isOperator || Api.I.isClient)
             AppButton('Remote control',
                 icon: Icons.mouse,
                 variant: BtnVariant.secondary,
@@ -121,30 +193,33 @@ class _DevicePageState extends State<DevicePage> {
                 variant: BtnVariant.outline,
                 onPressed: online ? () => Navigator.push(context, MaterialPageRoute(builder: (_) => RemotePage(deviceId: id, control: false, camera: true))) : null),
           if (Api.I.isOperator) ...[
-            if (mobile)
-              AppButton('Sync telemetry', icon: Icons.sync_rounded, variant: BtnVariant.outline, onPressed: online ? () => _cmd('sync_telemetry') : null),
             AppButton('Lock', icon: Icons.lock_outline, variant: BtnVariant.outline, onPressed: online ? () => _cmd('lock') : null),
             AppButton('Message', icon: Icons.chat_bubble_outline, variant: BtnVariant.outline, onPressed: online ? _message : null),
           ],
-          if (Api.I.isAdmin && (!mobile || d['managementMode'] == 'DEVICE_OWNER')) ...[
+          if (Api.I.isAdmin) ...[
+            AppButton(
+                d['tamperProtected'] == true ? 'Uninstall password' : 'Set uninstall password',
+                icon: d['tamperProtected'] == true ? Icons.verified_user_outlined : Icons.security_outlined,
+                variant: BtnVariant.outline,
+                onPressed: () => _tamperPassword(d)),
             AppButton('Restart',
                 icon: Icons.restart_alt_rounded,
                 variant: BtnVariant.outline,
                 onPressed: online ? () => _cmd('restart', args: {'delaySeconds': 30}, confirmText: 'Restart ${deviceLabel(d)}? Unsaved work will be lost.', danger: true) : null),
-            if (!mobile)
-              AppButton('Shut down',
-                  icon: Icons.power_settings_new_rounded,
-                  variant: BtnVariant.destructive,
-                  onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
+            AppButton('Shut down',
+                icon: Icons.power_settings_new_rounded,
+                variant: BtnVariant.destructive,
+                onPressed: online ? () => _cmd('shutdown', args: {'delaySeconds': 30}, confirmText: 'Shut down ${deviceLabel(d)} in 30 seconds?', danger: true) : null),
           ],
-          if (Api.I.isOperator && !mobile)
+          if (Api.I.isOperator)
             AppButton('Cancel shutdown', icon: Icons.cancel_schedule_send, variant: BtnVariant.ghost, onPressed: online ? () => _cmd('cancel_shutdown') : null),
         ]);
 
-        final tabs = mobile ? const ['Activity & telemetry', 'Files', 'Apps', 'Commands'] : const ['Files', 'Installed apps', 'Processes', 'Commands'];
+        // Files, apps, processes and command history are operator tools; viewers and clients get the live view only.
+        final tabs = Api.I.isOperator ? const ['Files', 'Installed apps', 'Processes', 'Commands'] : const <String>[];
         return DefaultTabController(
           key: ValueKey(tabs.length),
-          length: tabs.length,
+          length: tabs.isEmpty ? 1 : tabs.length,
           child: Scaffold(
           appBar: AppBar(
             title: Row(children: [Flexible(child: Text(deviceLabel(d), overflow: TextOverflow.ellipsis)), const SizedBox(width: 6), StatusDot(online)]),
@@ -160,26 +235,28 @@ class _DevicePageState extends State<DevicePage> {
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
                   child: FadeSlideIn(child: wide
                       ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          SizedBox(width: 420, child: _Thumb(id: id, online: online, mobile: mobile, managementMode: d['managementMode']?.toString())),
+                          SizedBox(width: 420, child: _Thumb(id: id, online: online)),
                           const SizedBox(width: 16),
                           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [info, const SizedBox(height: 12), actions])),
                         ])
                       : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                          _Thumb(id: id, online: online, mobile: mobile, managementMode: d['managementMode']?.toString()), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
+                          _Thumb(id: id, online: online), const SizedBox(height: 12), info, const SizedBox(height: 12), actions,
                         ])),
                 ),
               ),
-              SliverToBoxAdapter(
-                child: TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [for (final t in tabs) Tab(text: t)]),
-              ),
+              if (tabs.isNotEmpty)
+                SliverToBoxAdapter(
+                  child: TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [for (final t in tabs) Tab(text: t)]),
+                ),
             ],
-            body: TabBarView(children: [
-              if (mobile) _ActivityLogsTab(deviceId: id, online: online),
-              _FilesTab(deviceId: id, online: online, mobile: mobile),
-              _AppsTab(deviceId: id, online: online, mobile: mobile),
-              if (!mobile) _ProcessesTab(deviceId: id, online: online),
-              _HistoryTab(deviceId: id),
-            ]),
+            body: tabs.isEmpty
+                ? const SizedBox.shrink()
+                : TabBarView(children: [
+                    FilesTab(deviceId: id, online: online),
+                    SoftwareTab(deviceId: id, online: online),
+                    _ProcessesTab(deviceId: id, online: online),
+                    _HistoryTab(deviceId: id),
+                  ]),
           ),
           ),
         );
@@ -191,9 +268,7 @@ class _DevicePageState extends State<DevicePage> {
 class _Thumb extends StatelessWidget {
   final int id;
   final bool online;
-  final bool mobile;
-  final String? managementMode;
-  const _Thumb({required this.id, required this.online, this.mobile = false, this.managementMode});
+  const _Thumb({required this.id, required this.online});
 
   @override
   Widget build(BuildContext context) => Container(
@@ -207,27 +282,12 @@ class _Thumb extends StatelessWidget {
           child: Container(
             color: const Color(0xFF05070C),
             child: online
-                ? ValueListenableBuilder<Uint8List?>(
-                    valueListenable: Live.I.thumb(id),
+                ? ThumbBuilder(
+                    id: id,
                     builder: (_, img, _) => AnimatedSwitcher(
                       duration: kMed,
                       child: img == null
-                          ? (mobile
-                              ? Center(
-                                  key: const ValueKey('phone'),
-                                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                                    Icon(Icons.smartphone_rounded, color: Colors.white.withValues(alpha: 0.5), size: 36),
-                                    const SizedBox(height: 6),
-                                    if (managementMode != null) ...[
-                                      Text('Managed device · $managementMode', style: TextStyle(color: Colors.white.withValues(alpha: 0.7), fontSize: 12.5, fontWeight: FontWeight.w600)),
-                                      const SizedBox(height: 2),
-                                      Text('Telemetry and activity logs via official admin APIs, no screen capture', textAlign: TextAlign.center, style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 11.5)),
-                                      const SizedBox(height: 4),
-                                    ],
-                                    Text('Tap "View screen" for a live view', style: TextStyle(color: Colors.white.withValues(alpha: 0.5), fontSize: 12.5)),
-                                  ]),
-                                )
-                              : const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true))
+                          ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true)
                           : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
                     ),
                   )
@@ -250,30 +310,17 @@ class _InfoPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ramPct = (d['ramUsed'] != null && (d['ramTotal'] ?? 0) > 0) ? d['ramUsed'] / d['ramTotal'] : 0.0;
-    final mobile = isMobileDevice(d);
-    final storagePct = (d['storageUsed'] != null && (d['storageTotal'] ?? 0) > 0) ? d['storageUsed'] / d['storageTotal'] : 0.0;
     final rows = <List<String>>[
-      if (mobile) ...[
-        ['Type', mobileKind(d)],
-        ['Model', '${d['hostname'] ?? '-'}'],
-        ['Network', '${networkOf(d) ?? '-'}${d['vpnActive'] == true ? ' (VPN)' : ''}${d['networkMetered'] == true ? ' · metered' : ''}'],
-        if (d['managementMode'] != null) ['Management mode', '${d['managementMode']} · ${d['telemetryMode'] ?? 'OFFICIAL_ADMIN_NO_CAPTURE'}'],
-        if (d['securityPatch'] != null) ['Security patch', '${d['securityPatch']}'],
-        if (d['thermalStatus'] != null) ['Thermal', '${d['thermalStatus']}'],
-        ['Touch control', d['controlEnabled'] == null ? '-' : (d['controlEnabled'] == true ? 'Enabled' : 'Off (Accessibility service not enabled)')],
-      ] else
-        ['Hostname', '${d['hostname'] ?? '-'}'],
+      ['Hostname', '${d['hostname'] ?? '-'}'],
       ['IP address', '${d['ip'] ?? '-'}'],
       ['Operating system', '${d['os'] ?? '-'}'],
       ['Platform / agent', '${d['platform'] ?? '-'} / ${d['agentVersion'] ?? '-'}'],
-      if (mobile)
-        ['Group', '${d['lab'] ?? '-'}']
-      else
-        ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
-      ['Foreground app', '${(mobile ? (d['foregroundTitle'] ?? d['foregroundApp']) : d['foregroundApp']) ?? '-'}'],
-      if (!mobile) ['Window title', '${d['foregroundTitle'] ?? '-'}'],
+      ['Lab / seat', '${d['lab'] ?? '-'} / ${d['seatRow'] != null ? 'Row ${d['seatRow']}, Seat ${d['seatCol']}' : 'not set'}'],
+      ['Foreground app', '${d['foregroundApp'] ?? '-'}'],
+      ['Window title', '${d['foregroundTitle'] ?? '-'}'],
       ['Uptime', fmtUptime(d['uptime'])],
       ['Last seen', fmtTime(d['lastSeen'])],
+      ['Tamper protection', d['tamperProtected'] == true ? 'On (uninstall password set)' : 'Off'],
       ['Device ID', '${d['id']}'],
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -298,23 +345,8 @@ class _InfoPanel extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             if (d['online'] == true) ...[
-              if (mobile && batteryOf(d) != null)
-                _bar(context, 'Battery', batteryOf(d)! / 100, '${batteryOf(d)}%${d['charging'] == true ? ' · ${d['chargeSource'] ?? 'charging'}' : ''}${d['batteryTempC'] != null ? ' · ${d['batteryTempC']}°C' : ''}')
-              else if (!mobile)
-                _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
+              _bar(context, 'CPU', ((d['cpu'] ?? 0) as num).toDouble() / 100, '${((d['cpu'] ?? 0) as num).toStringAsFixed(0)}%'),
               _bar(context, 'RAM', (ramPct as num).toDouble(), '${fmtBytes(d['ramUsed'])} / ${fmtBytes(d['ramTotal'])}'),
-              if (mobile && (d['storageTotal'] ?? 0) > 0)
-                _bar(context, 'Disk', (storagePct as num).toDouble(), '${fmtBytes(d['storageUsed'])} / ${fmtBytes(d['storageTotal'])}'),
-              if (mobile && d['managementMode'] != null) ...[
-                const SizedBox(height: 6),
-                Wrap(spacing: 6, runSpacing: 6, children: [
-                  _postureChip('Encrypted', d['deviceEncrypted'] == true),
-                  _postureChip('Screen lock', d['screenLockEnforced'] == true),
-                  _postureChip('Usage access', d['usageAccessGranted'] == true),
-                  _postureChip('Security logs', d['securityLoggingActive'] == true),
-                  _postureChip('Network logs', d['networkLoggingActive'] == true),
-                ]),
-              ],
               const SizedBox(height: 10),
               const Divider(),
               const SizedBox(height: 8),
@@ -335,12 +367,6 @@ class _InfoPanel extends StatelessWidget {
     ]);
   }
 
-  Widget _postureChip(String label, bool active) => Chip(
-        visualDensity: VisualDensity.compact,
-        avatar: Icon(active ? Icons.check_circle : Icons.remove_circle_outline, size: 16, color: active ? Colors.green : Colors.grey),
-        label: Text(label, style: const TextStyle(fontSize: 11)),
-      );
-
   Widget _bar(BuildContext context, String label, double v, String text) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 5),
         child: Row(children: [
@@ -352,150 +378,12 @@ class _InfoPanel extends StatelessWidget {
       );
 }
 
-// ------------------------------------------------------------------ activity logs
-
-class _ActivityLogsTab extends StatefulWidget {
-  final int deviceId;
-  final bool online;
-  const _ActivityLogsTab({required this.deviceId, required this.online});
-
-  @override
-  State<_ActivityLogsTab> createState() => _ActivityLogsTabState();
-}
-
-class _ActivityLogsTabState extends State<_ActivityLogsTab> with AutomaticKeepAliveClientMixin {
-  List<dynamic>? _logs;
-  bool _loading = false;
-  String? _category;
-  StreamSubscription? _sub;
-
-  @override
-  bool get wantKeepAlive => true;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-    _sub = Live.I.events.listen((m) {
-      if (!mounted) return;
-      if (m['type'] == 'activity_log_batch' && m['deviceId'] == widget.deviceId) {
-        final incoming = (m['events'] as List?) ?? const [];
-        setState(() {
-          final current = List<dynamic>.from(_logs ?? []);
-          for (final e in incoming.reversed) {
-            if (_category == null || e['category'] == _category) {
-              current.insert(0, e);
-            }
-          }
-          if (current.length > 200) current.removeRange(200, current.length);
-          _logs = current;
-        });
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    _sub?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _load() async {
-    setState(() => _loading = true);
-    final r = await guard(context, () => Api.I.activityLogs(widget.deviceId, category: _category));
-    if (!mounted) return;
-    setState(() {
-      _loading = false;
-      if (r != null) _logs = r;
-    });
-  }
-
-  Future<void> _syncNow() async {
-    toast(context, 'Syncing official telemetry...');
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'sync_telemetry', {}, 30));
-    if (r != null && mounted) {
-      toast(context, '${r['status']}: ${r['output'] ?? 'Synced'}', error: r['status'] != 'OK');
-      _load();
-    }
-  }
-
-  Future<void> _purge() async {
-    if (!await confirm(context, 'Purge activity logs', 'Delete all stored activity logs for this device?', danger: true, ok: 'Purge')) return;
-    if (!mounted) return;
-    await guard(context, () => Api.I.purgeActivityLogs(widget.deviceId), success: 'Logs purged');
-    _load();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    super.build(context);
-    final categories = <String?>[null, 'APP_USAGE', 'SCREEN_STATE', 'SECURITY', 'NETWORK', 'POLICY'];
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.all(12),
-        child: Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-          DropdownButton<String?>(
-            value: _category,
-            hint: const Text('All categories'),
-            items: [
-              for (final c in categories) DropdownMenuItem(value: c, child: Text(c ?? 'All categories')),
-            ],
-            onChanged: (v) {
-              setState(() => _category = v);
-              _load();
-            },
-          ),
-          AppButton('Refresh', icon: Icons.refresh_rounded, variant: BtnVariant.outline, onPressed: !_loading ? _load : null),
-          if (Api.I.isOperator)
-            AppButton('Sync telemetry', icon: Icons.sync_rounded, onPressed: widget.online ? _syncNow : null),
-          if (Api.I.isAdmin)
-            AppButton('Purge', icon: Icons.delete_sweep_outlined, variant: BtnVariant.outline, onPressed: _purge),
-        ]),
-      ),
-      Expanded(
-        child: _logs == null
-            ? const Center(child: CircularProgressIndicator())
-            : _logs!.isEmpty
-                ? const EmptyState(
-                    Icons.timeline,
-                    'No activity logs yet.\nEvents from UsageStatsManager & DevicePolicyManager appear here automatically without screen capture.',
-                  )
-                : ListView.separated(
-                    itemCount: _logs!.length,
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                    itemBuilder: (_, i) {
-                      final e = _logs![i];
-                      final cat = (e['category'] ?? '').toString();
-                      final icon = switch (cat) {
-                        'SECURITY' => Icons.security,
-                        'NETWORK' => Icons.lan_outlined,
-                        'SCREEN_STATE' => Icons.screen_lock_portrait,
-                        'POLICY' => Icons.policy_outlined,
-                        _ => Icons.apps,
-                      };
-                      final pkg = e['appLabel'] ?? e['packageName'];
-                      return ListTile(
-                        dense: true,
-                        leading: Icon(icon),
-                        title: Text('${e['eventType']}${pkg != null ? ' · $pkg' : ''}'),
-                        subtitle: Text('${e['sourceFramework'] ?? ''} · ${fmtTime(e['timestamp'])}${e['details'] != null ? '\n${e['details']}' : ''}'),
-                        isThreeLine: e['details'] != null,
-                        trailing: StatusChip(cat),
-                      );
-                    },
-                  ),
-      ),
-    ]);
-  }
-}
-
 // ------------------------------------------------------------------ files
 
 class _FilesTab extends StatefulWidget {
   final int deviceId;
   final bool online;
-  final bool mobile;
-  const _FilesTab({required this.deviceId, required this.online, required this.mobile});
+  const _FilesTab({required this.deviceId, required this.online});
 
   @override
   State<_FilesTab> createState() => _FilesTabState();
@@ -506,7 +394,6 @@ class _FilesTabState extends State<_FilesTab> with AutomaticKeepAliveClientMixin
   String? _parent;
   bool _loading = false;
   bool _busy = false;
-  bool _storageGranted = true;
   bool _truncated = false;
   String? _error;
   List<Map<String, dynamic>>? _entries;
@@ -537,7 +424,6 @@ class _FilesTabState extends State<_FilesTab> with AutomaticKeepAliveClientMixin
       final data = jsonDecode(r['output'] ?? '{}') as Map<String, dynamic>;
       _path = (data['path'] ?? '').toString();
       _parent = data['parent']?.toString();
-      _storageGranted = data['storageAccessGranted'] != false;
       _truncated = data['truncated'] == true;
       _entries = (data['entries'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
     });
@@ -686,28 +572,6 @@ class _FilesTabState extends State<_FilesTab> with AutomaticKeepAliveClientMixin
             ),
         ]),
       ),
-      if (widget.mobile && !_storageGranted)
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-          child: Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: context.pal.warning.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(Radii.md),
-              border: Border.all(color: context.pal.warning.withValues(alpha: 0.35)),
-            ),
-            child: const Row(children: [
-              Icon(Icons.info_outline_rounded, size: 18),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'All-files storage access is off on this phone. Open Device mode on the phone and tap Allow on Remote file access to browse shared folders.',
-                  style: TextStyle(fontSize: 12),
-                ),
-              ),
-            ]),
-          ),
-        ),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
         child: Row(children: [
@@ -783,8 +647,7 @@ class _FilesTabState extends State<_FilesTab> with AutomaticKeepAliveClientMixin
 class _AppsTab extends StatefulWidget {
   final int deviceId;
   final bool online;
-  final bool mobile;
-  const _AppsTab({required this.deviceId, required this.online, this.mobile = false});
+  const _AppsTab({required this.deviceId, required this.online});
 
   @override
   State<_AppsTab> createState() => _AppsTabState();
@@ -826,42 +689,32 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
     });
   }
 
-  Future<void> _launch(Map app) async {
-    final r = await guard(context, () => Api.I.command(widget.deviceId, 'launch_app', {'appKey': app['appKey']}));
-    if (r != null && mounted) toast(context, '${r['status']}: ${r['output'] ?? ''}', error: r['status'] == 'FAILED');
-  }
-
   Future<void> _install() async {
     final raw = await guard(context, () => Api.I.get('/api/catalog'));
     if (raw == null || !mounted) return;
-    final wantPlat = widget.mobile ? 'android' : 'windows';
-    final catalog = (raw as List).where((i) => (i['platform'] ?? 'windows').toString().toLowerCase() == wantPlat).toList();
+    final catalog = (raw as List).where((i) => (i['platform'] ?? 'windows').toString().toLowerCase() == 'windows').toList();
     if (catalog.isEmpty) {
-      toast(context, 'No approved $wantPlat packages in Software Catalog yet.', error: true);
+      toast(context, 'No approved packages in Software Catalog yet.', error: true);
       return;
     }
     final item = await showDialog<Map>(
       context: context,
       builder: (c) => SimpleDialog(
-        title: Text('Install $wantPlat app from catalog'),
+        title: const Text('Install app from catalog'),
         children: [
           for (final i in catalog)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(c, i),
               child: ListTile(
                 title: Text(i['name']),
-                subtitle: Text(widget.mobile
-                    ? '${i['packageName'] ?? ''} · ${i['apkUrl'] != null ? 'Direct APK' : 'Play Store'}'
-                    : '${i['wingetId'] ?? ''} · ${i['category'] ?? ''}'),
+                subtitle: Text('${i['wingetId'] ?? ''} · ${i['category'] ?? ''}'),
               ),
             ),
         ],
       ),
     );
     if (item == null || !mounted) return;
-    final how = widget.mobile
-        ? (item['apkUrl'] != null ? 'Install ${item['name']} APK on this device?' : 'Open Play Store for ${item['name']} on this device?')
-        : 'Install ${item['name']} silently via winget on this PC? This can take several minutes.';
+    final how = 'Install ${item['name']} silently via winget on this PC? This can take several minutes.';
     if (!await confirm(context, 'Install ${item['name']}', how)) return;
     if (!mounted) return;
     toast(context, 'Installing ${item['name']}... (you can leave this page)');
@@ -874,10 +727,8 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
   }
 
   Future<void> _uninstall(Map app) async {
-    final warn = widget.mobile
-        ? (app['silentUninstall'] == true ? '\n\nDevice Owner will uninstall silently.' : '\n\nAndroid shows a confirmation prompt on the device; the user must tap OK.')
-        : (app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.');
-    if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this ${widget.mobile ? 'device' : 'PC'}?$warn',
+    final warn = app['silentUninstall'] == true ? '' : '\n\nThis app has no silent uninstaller; a window may appear on the PC.';
+    if (!await confirm(context, 'Uninstall', 'Uninstall ${app['name']} ${app['version'] ?? ''} from this PC?$warn',
         danger: true, ok: 'Uninstall')) {
       return;
     }
@@ -893,11 +744,11 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
   Future<void> _batchUninstall() async {
     if (_selected.isEmpty) return;
     final count = _selected.length;
-    final note = widget.mobile ? 'Device Owner uninstalls silently; standard mode prompts on the device.' : 'Apps without quiet uninstallers may show prompts.';
+    const note = 'Apps without quiet uninstallers may show prompts.';
     if (!await confirm(
       context,
       'Batch uninstall ($count apps)',
-      'Uninstall $count selected application(s) from this ${widget.mobile ? 'device' : 'PC'}?\n\n$note',
+      'Uninstall $count selected application(s) from this PC?\n\n$note',
       danger: true,
       ok: 'Uninstall $count',
     )) {
@@ -969,7 +820,7 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
       ),
       Expanded(
         child: _apps == null
-            ? EmptyState(Icons.apps, widget.mobile ? 'Scan the device to list the apps you can open or remove.\nSystem apps are not listed.' : 'Scan the PC to list installed applications\n(from the Windows registry).')
+            ? EmptyState(Icons.apps, 'Scan the PC to list installed applications\n(from the Windows registry).')
             : ListView.builder(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 itemCount: apps.length,
@@ -1005,8 +856,6 @@ class _AppsTabState extends State<_AppsTab> with AutomaticKeepAliveClientMixin {
                     trailing: _selecting
                         ? null
                         : Row(mainAxisSize: MainAxisSize.min, children: [
-                            if (widget.mobile && Api.I.isAdmin)
-                              IconButton(tooltip: 'Open on device', icon: const Icon(Icons.open_in_new_rounded), onPressed: widget.online ? () => _launch(a) : null),
                             if (Api.I.isAdmin)
                               IconButton(
                                 tooltip: 'Uninstall',

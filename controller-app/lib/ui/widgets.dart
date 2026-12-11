@@ -156,11 +156,6 @@ class StatusChip extends StatelessWidget {
       'OK' => BadgeTone.success,
       'FAILED' => BadgeTone.danger,
       'OFFLINE' => BadgeTone.neutral,
-      'APP_USAGE' => BadgeTone.info,
-      'SCREEN_STATE' => BadgeTone.accent,
-      'SECURITY' => BadgeTone.warning,
-      'NETWORK' => BadgeTone.info,
-      'POLICY' => BadgeTone.accent,
       _ => BadgeTone.accent,
     };
     return AppBadge(status[0] + status.substring(1).toLowerCase(), tone: tone, dot: true);

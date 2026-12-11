@@ -24,6 +24,9 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addViewControllers(ViewControllerRegistry registry) {
+        // "/" is the public landing page (downloads); the Flutter web console lives under /app/.
         registry.addViewController("/").setViewName("forward:/index.html");
+        registry.addRedirectViewController("/app", "/app/");
+        registry.addViewController("/app/").setViewName("forward:/app/index.html");
     }
 }

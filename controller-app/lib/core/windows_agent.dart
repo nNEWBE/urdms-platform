@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'agent_bridge.dart';
@@ -7,7 +8,7 @@ import 'api.dart';
 /// Device mode on Windows.
 ///
 /// The Windows agent is a Java program (webrtc-java and JNA need native libraries, so it cannot be
-/// compiled into the Flutter runner the way the Kotlin agent is on Android). It ships inside the app
+/// compiled into the Flutter runner). It ships inside the app
 /// folder as `agent\urdms-agent.jar` with its own `agent\jre`, so the console .exe and the agent are
 /// one download. This class pairs it, runs it detached and reads the state file it keeps next to its
 /// config, which is also how a restarted console finds an agent it started earlier.
@@ -84,14 +85,46 @@ class WindowsAgent {
     final st = _props(_find('agent.state'));
     final pid = int.tryParse(st['pid'] ?? '') ?? 0;
     final running = await _alive(pid);
+    final guard = _props(_find('vault\\guard.dat'));
     return AgentStatus(
       paired: paired,
       server: cfg['serverUrl'],
       deviceId: int.tryParse(cfg['deviceId'] ?? '') ?? 0,
       // The Windows agent injects input through the OS directly, so there is no extra switch to turn on.
       touchControl: true,
+      autoStart: cfg['autoStart'] != 'false',
+      tamperProtected: guard['tamperProtected'] == 'true',
       state: running ? (st['state'] ?? 'connecting') : 'stopped',
     );
+  }
+
+  /// Checks effective tamper protection (server first, then local vault/guard.dat).
+  Future<bool> isTamperProtected() async {
+    if (!installed) {
+      return _props(_find('vault\\guard.dat'))['tamperProtected'] == 'true';
+    }
+    try {
+      final r = await Process.run(_java(windowless: true), _args(['--tamper-status']));
+      return r.exitCode == 10;
+    } catch (_) {
+      return _props(_find('vault\\guard.dat'))['tamperProtected'] == 'true';
+    }
+  }
+
+  Future<void> _runControl(String action, String? password) async {
+    _require();
+    final proc = await Process.start(_java(windowless: true), _args(['--control', action, '--password-stdin']));
+    proc.stdin.writeln(password ?? '');
+    await proc.stdin.flush();
+    await proc.stdin.close();
+    final outF = utf8.decodeStream(proc.stdout);
+    final errF = utf8.decodeStream(proc.stderr);
+    final rc = await proc.exitCode;
+    final err = (await errF).trim();
+    final out = (await outF).trim();
+    if (rc != 0) {
+      throw ApiException(0, err.isNotEmpty ? err : (out.isNotEmpty ? out : 'Action denied (exit $rc).'));
+    }
   }
 
   Stream<AgentStatus> watch() async* {
@@ -138,7 +171,11 @@ class WindowsAgent {
     return read();
   }
 
-  Future<AgentStatus> stop() async {
+  Future<AgentStatus> stop({String? password}) async {
+    if (installed) {
+      await _runControl('STOP_AGENT', password);
+      return read();
+    }
     final pid = int.tryParse(_props(_find('agent.state'))['pid'] ?? '') ?? 0;
     if (pid > 0) await Process.run('taskkill', ['/PID', '$pid', '/T', '/F']);
     final f = _find('agent.state');
@@ -146,9 +183,40 @@ class WindowsAgent {
     return read();
   }
 
-  Future<AgentStatus> unpair() async {
-    await stop();
-    if (installed) await Process.run(_java(windowless: false), _args(['--unpair']));
+  /// Registers or removes the agent's start at Windows logon (the agent does the work; see Autostart.java).
+  /// A running agent re-applies the saved setting each time it starts, so this also survives updates.
+  Future<AgentStatus> setAutoStart(bool on, {String? password}) async {
+    _require();
+    if (!on) {
+      await _runControl('AUTOSTART_OFF', password);
+      return read();
+    }
+    final r = await Process.run(_java(windowless: true), _args(['--autostart', 'on']));
+    if (r.exitCode != 0) {
+      final msg = '${r.stderr}'.trim();
+      throw ApiException(0, msg.isEmpty ? 'Could not change auto-start (exit ${r.exitCode}).' : msg.split('\n').last);
+    }
+    return read();
+  }
+
+  /// True when the inbound Windows Firewall rule "URDMS Agent" exists (netsh exits non-zero when no rule
+  /// matches, which works on any Windows language). Without it Windows asks to "Allow access" on the
+  /// first remote session.
+  Future<bool> firewallAllowed() async {
+    try {
+      final r = await Process.run('netsh', ['advfirewall', 'firewall', 'show', 'rule', 'name=URDMS Agent', 'dir=in']);
+      return r.exitCode == 0;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  Future<AgentStatus> unpair({String? password}) async {
+    if (installed) {
+      await _runControl('UNPAIR', password);
+      return read();
+    }
+    await stop(password: password);
     return read();
   }
 }

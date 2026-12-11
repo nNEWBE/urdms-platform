@@ -1,0 +1,10 @@
+-keep class io.flutter.** { *; }
+-dontwarn io.flutter.**
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**
+-keep class com.cloudwebrtc.** { *; }
+-dontwarn com.cloudwebrtc.**
+-keep class com.urdms.** { *; }
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-dontwarn java.lang.invoke.StringConcatFactory

@@ -2,6 +2,7 @@ package com.urdms.server.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.urdms.server.domain.Role;
+import com.urdms.server.domain.UserAccountRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -21,8 +22,11 @@ public class JwtService {
     private final byte[] secret;
     private final long ttlSeconds;
     private final ObjectMapper json = new ObjectMapper();
+    private final UserAccountRepository users;
 
-    public JwtService(@Value("${urdms.jwt-secret}") String secret, @Value("${urdms.jwt-hours:12}") long hours) {
+    public JwtService(@Value("${urdms.jwt-secret}") String secret, @Value("${urdms.jwt-hours:12}") long hours,
+                      UserAccountRepository users) {
+        this.users = users;
         if (secret.length() < 32) throw new IllegalStateException("urdms.jwt-secret must be at least 32 characters");
         this.secret = secret.getBytes(StandardCharsets.UTF_8);
         this.ttlSeconds = hours * 3600;
@@ -51,7 +55,11 @@ public class JwtService {
             Map<?, ?> claims = json.readValue(DEC.decode(p[1]), Map.class);
             long exp = ((Number) claims.get("exp")).longValue();
             if (Instant.now().getEpochSecond() > exp) return null;
-            return new UserPrincipal((String) claims.get("sub"), Role.valueOf((String) claims.get("role")));
+            // The role comes from the database, not the token, so a role change or a deleted account takes
+            // effect on the very next request instead of when the token expires.
+            return users.findByUsername((String) claims.get("sub"))
+                    .map(u -> new UserPrincipal(u.username, u.role == null ? Role.VIEWER : u.role))
+                    .orElse(null);
         } catch (Exception e) {
             return null;
         }

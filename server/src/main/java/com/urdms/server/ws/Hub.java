@@ -6,8 +6,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.urdms.server.config.IceProperties;
 import com.urdms.server.domain.*;
 import com.urdms.server.security.UserPrincipal;
+import com.urdms.server.service.AgentAutoUpdater;
+import com.urdms.server.service.AnalyticsService;
 import com.urdms.server.service.AuditService;
-import com.urdms.server.service.MonitoringPolicyService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -32,17 +33,21 @@ import java.util.function.Consumer;
 public class Hub {
     private static final Logger log = LoggerFactory.getLogger(Hub.class);
 
-    record Console(WebSocketSession ws, UserPrincipal user) {}
+    /**
+     * @param watched devices whose thumbnails this console shows; null for an old console that never
+     *                says (it gets every thumbnail, as before)
+     */
+    record Console(WebSocketSession ws, UserPrincipal user, Set<Long> watched) {}
     record RemoteSession(String id, long deviceId, String consoleWsId, String viewer, boolean control) {}
 
     private final ObjectMapper json;
     private final DeviceRepository devices;
     private final BlockedAppRepository blockedRepo;
     private final SoftwareRequestRepository requests;
-    private final DeviceActivityLogRepository activityLogs;
-    private final MonitoringPolicyService policyService;
     private final AuditService audit;
     private final IceProperties ice;
+    private final AnalyticsService analytics;
+    private final AgentAutoUpdater autoUpdater;
 
     private final Map<Long, WebSocketSession> agents = new ConcurrentHashMap<>();
     private final Map<String, Console> consoles = new ConcurrentHashMap<>();
@@ -50,13 +55,25 @@ public class Hub {
     private final Map<String, RemoteSession> sessions = new ConcurrentHashMap<>();
     private final List<Consumer<JsonNode>> commandResultListeners = new CopyOnWriteArrayList<>();
     private volatile List<BlockedApp> blocklist = List.of();
+    /** Thumbnail interval last sent to each agent (ms, 0 = off). */
+    private final Map<Long, Integer> thumbIntervalSent = new ConcurrentHashMap<>();
+
+    // Thumbnails on demand. A Windows agent used to send a 360 px JPEG (~14 KB) every 2 s whether or not
+    // anyone looked, and every console received every one: measured with 100 simulated agents, 5.2 Mbps of
+    // lab upload and 5.3 Mbps into every console, even an idle one. Now each console says which devices it
+    // shows; agents send only while some console shows them, and slower when a console shows many, so one
+    // console never receives more than about THUMBS_PER_SEC_PER_CONSOLE thumbnails per second.
+    static final int THUMB_MIN_INTERVAL_MS = 2_000;
+    static final int THUMBS_PER_SEC_PER_CONSOLE = 10;
+    static final int MAX_WATCHED = 1_000;
 
     public Hub(ObjectMapper json, DeviceRepository devices, BlockedAppRepository blockedRepo,
-               SoftwareRequestRepository requests, DeviceActivityLogRepository activityLogs,
-               MonitoringPolicyService policyService, AuditService audit, IceProperties ice) {
+               SoftwareRequestRepository requests, AuditService audit, IceProperties ice,
+               @org.springframework.context.annotation.Lazy AnalyticsService analytics,
+               @org.springframework.context.annotation.Lazy AgentAutoUpdater autoUpdater) {
         this.json = json; this.devices = devices; this.blockedRepo = blockedRepo;
-        this.requests = requests; this.activityLogs = activityLogs;
-        this.policyService = policyService; this.audit = audit; this.ice = ice;
+        this.requests = requests; this.audit = audit; this.ice = ice;
+        this.analytics = analytics; this.autoUpdater = autoUpdater;
     }
 
     // ------------------------------------------------------------------ helpers
@@ -85,6 +102,55 @@ public class Hub {
         }
     }
 
+    /** Pushes an event (e.g. an exam violation) to every console used by operators and admins. */
+    public void broadcastStaff(Object msg) { broadcastTo(u -> u.atLeast(Role.OPERATOR), msg); }
+
+    /** Sends to consoles whose user passes {@code filter}; the JSON is built once. */
+    private void broadcastTo(java.util.function.Predicate<UserPrincipal> filter, Object msg) {
+        try {
+            String s = json.writeValueAsString(msg);
+            consoles.values().forEach(c -> { if (filter.test(c.user())) send(c.ws(), s); });
+        } catch (Exception e) {
+            log.warn("broadcast failed", e);
+        }
+    }
+
+    /** Only the consoles allowed to see this device (staff, or the account it is assigned to). */
+    private void broadcastDevice(long deviceId, Object msg) {
+        String owner = ownerOf(deviceId);
+        broadcastTo(u -> u.canSee(owner), msg);
+    }
+
+    /** Owner username of a device ("" when unassigned), from the live mirror or, failing that, the database. */
+    public String ownerOf(long deviceId) {
+        LiveState l = live(deviceId);
+        if (l.owner == null) l.owner = devices.findById(deviceId).map(d -> d.ownerUsername == null ? "" : d.ownerUsername).orElse("");
+        return l.owner.isEmpty() ? null : l.owner;
+    }
+
+    /** Staff consoles reload their lab list. */
+    public void labsChanged() { broadcastTo(UserPrincipal::isStaff, Map.of("type", "labs_changed")); }
+
+    /** Every console (apps update themselves, so clients too) hears that a new release is on the site. */
+    public void appUpdateAvailable(Object manifest) {
+        broadcastTo(u -> true, Map.of("type", "app_update", "manifest", manifest));
+    }
+
+    public Set<Long> onlineIds() {
+        Set<Long> ids = new HashSet<>();
+        agents.forEach((id, s) -> { if (s.isOpen()) ids.add(id); });
+        return ids;
+    }
+
+    /** A client that just lost a PC (reassigned elsewhere) should see it disappear. */
+    public void deviceHiddenFrom(String username, long deviceId) {
+        if (username == null) return;
+        broadcastTo(u -> !u.isStaff() && u.username().equalsIgnoreCase(username),
+                Map.of("type", "device_removed", "deviceId", deviceId));
+    }
+
+    public boolean canSee(UserPrincipal u, long deviceId) { return u.canSee(ownerOf(deviceId)); }
+
     public LiveState live(long deviceId) { return live.computeIfAbsent(deviceId, k -> new LiveState()); }
 
     public boolean isOnline(long deviceId) {
@@ -109,6 +175,8 @@ public class Hub {
     public ObjectNode view(Device d) {
         ObjectNode n = json.valueToTree(d);
         LiveState l = live(d.id);
+        l.owner = d.ownerUsername == null ? "" : d.ownerUsername;
+        l.lab = d.lab;
         n.put("online", isOnline(d.id));
         if (l.cpu != null) n.put("cpu", l.cpu);
         if (l.ramUsed != null) n.put("ramUsed", l.ramUsed);
@@ -118,32 +186,7 @@ public class Hub {
         if (l.foregroundTitle != null) n.put("foregroundTitle", l.foregroundTitle);
         if (l.alert != null) n.put("alert", l.alert);
         n.put("activeSessions", l.activeSessions);
-        if (l.batteryLevel != null) n.put("batteryLevel", l.batteryLevel);
-        if (l.charging != null) n.put("charging", l.charging);
-        if (l.chargeSource != null) n.put("chargeSource", l.chargeSource);
-        if (l.batteryTempC != null) n.put("batteryTempC", l.batteryTempC);
-        if (l.thermalStatus != null) n.put("thermalStatus", l.thermalStatus);
-        if (l.storageUsed != null) n.put("storageUsed", l.storageUsed);
-        if (l.storageTotal != null) n.put("storageTotal", l.storageTotal);
-        if (l.screenInteractive != null) n.put("screenInteractive", l.screenInteractive);
-        if (l.powerSaveMode != null) n.put("powerSaveMode", l.powerSaveMode);
-        if (l.networkType != null) n.put("networkType", l.networkType);
-        if (l.networkMetered != null) n.put("networkMetered", l.networkMetered);
-        if (l.vpnActive != null) n.put("vpnActive", l.vpnActive);
-        if (l.managementMode != null) n.put("managementMode", l.managementMode);
-        if (l.securityPatch != null) n.put("securityPatch", l.securityPatch);
-        if (l.deviceEncrypted != null) n.put("deviceEncrypted", l.deviceEncrypted);
-        if (l.screenLockEnforced != null) n.put("screenLockEnforced", l.screenLockEnforced);
-        if (l.usageAccessGranted != null) n.put("usageAccessGranted", l.usageAccessGranted);
-        if (l.accessibilityEnabled != null) n.put("accessibilityEnabled", l.accessibilityEnabled);
-        if (l.securityLoggingActive != null) n.put("securityLoggingActive", l.securityLoggingActive);
-        if (l.networkLoggingActive != null) n.put("networkLoggingActive", l.networkLoggingActive);
-        if (l.telemetryMode != null) n.put("telemetryMode", l.telemetryMode);
-        if (l.lastTelemetryAt != null) n.put("lastTelemetryAt", l.lastTelemetryAt.toString());
-        if (l.battery != null) n.put("battery", l.battery);
-        if (l.network != null) n.put("network", l.network);
-        if (l.formFactor != null) n.put("formFactor", l.formFactor);
-        if (l.controlEnabled != null) n.put("controlEnabled", l.controlEnabled);
+        n.put("tamperProtected", d.isTamperProtected());
         return n;
     }
 
@@ -151,7 +194,7 @@ public class Hub {
         ObjectNode m = json.createObjectNode();
         m.put("type", "device_update");
         m.set("device", view(d));
-        broadcast(m);
+        broadcastTo(u -> u.canSee(d.ownerUsername), m);
     }
 
     public void deviceRemoved(long id) {
@@ -171,20 +214,31 @@ public class Hub {
     public void agentConnected(long deviceId, WebSocketSession raw, String remoteIp) {
         WebSocketSession ws = wrap(raw);
         WebSocketSession old = agents.put(deviceId, ws);
-        if (old != null && old.isOpen()) try { old.close(); } catch (Exception ignored) { }
-        live(deviceId).online = true;
-        devices.findById(deviceId).ifPresent(d -> {
-            d.ip = remoteIp;
-            d.lastSeen = Instant.now();
-            devices.save(d);
-            deviceChanged(d);
-            send(ws, Map.of("type", "welcome", "deviceId", d.id, "name", nz(d.name, d.hostname),
-                    "lab", nz(d.lab, ""), "iceServers", iceServers()));
-            if ("android".equalsIgnoreCase(d.platform)) {
-                send(ws, policyService.toAgentMessage(policyService.current()));
-            }
-            pushRequestsToAgent(d.id);
+        // A PC that lost power leaves a half-open connection behind. Closing it can block on the dead socket,
+        // so do it off this thread: the new connection must be marked online and announced immediately.
+        if (old != null) Thread.ofVirtual().name("close-stale-agent").start(() -> {
+            try { old.close(); } catch (Exception ignored) { }
         });
+        LiveState ls = live(deviceId);
+        ls.online = true;
+        ls.lastMsgAt = System.currentTimeMillis();
+        try {
+            devices.findById(deviceId).ifPresent(d -> {
+                d.ip = remoteIp;
+                d.lastSeen = Instant.now();
+                devices.save(d);
+                deviceChanged(d);
+                send(ws, Map.of("type", "welcome", "deviceId", d.id, "name", nz(d.name, d.hostname),
+                        "lab", nz(d.lab, ""), "iceServers", iceServers(),
+                        "tamperProtected", d.isTamperProtected(),
+                        "uninstallHash", nz(d.uninstallPasswordHash, "")));
+                pushRequestsToAgent(d.id);
+            });
+        } catch (RuntimeException e) {
+            log.warn("Agent {} connected but its record could not be updated: {}", deviceId, e.toString());
+        }
+        thumbIntervalSent.remove(deviceId);
+        updateThumbnailDemand();
         log.info("Agent {} connected from {}", deviceId, remoteIp);
     }
 
@@ -192,6 +246,7 @@ public class Hub {
         WebSocketSession cur = agents.get(deviceId);
         if (cur != null && cur.getId().equals(raw.getId())) agents.remove(deviceId);
         else if (cur != null) return; // a newer connection replaced this one
+        thumbIntervalSent.remove(deviceId);
         LiveState l = live(deviceId);
         l.online = false;
         l.activeSessions = 0;
@@ -201,12 +256,36 @@ public class Hub {
             if (c != null) send(c.ws(), Map.of("type", "signal", "sessionId", s.id(), "deviceId", deviceId, "kind", "end"));
             return true;
         });
-        devices.findById(deviceId).ifPresent(d -> { d.lastSeen = Instant.now(); devices.save(d); deviceChanged(d); });
+        try {
+            devices.findById(deviceId).ifPresent(d -> { d.lastSeen = Instant.now(); devices.save(d); deviceChanged(d); });
+        } catch (RuntimeException e) {
+            log.warn("Agent {} disconnected; record not updated: {}", deviceId, e.toString());
+        }
         log.info("Agent {} disconnected", deviceId);
+    }
+
+    /**
+     * Drops agents that stopped talking. A PC that loses power or network never sends a close frame, so without
+     * this the server keeps showing it online until the TCP stack gives up (minutes), and a half-open leftover can
+     * linger. Heartbeats arrive every 3 s, so 20 s of silence means the link is dead.
+     */
+    @Scheduled(fixedDelay = 5_000, initialDelay = 15_000)
+    public void dropSilentAgents() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<Long, WebSocketSession> e : agents.entrySet()) {
+            LiveState l = live(e.getKey());
+            if (l.lastMsgAt > 0 && now - l.lastMsgAt > 20_000) {
+                log.info("Agent {} silent for {} s - marking offline", e.getKey(), (now - l.lastMsgAt) / 1000);
+                WebSocketSession s = e.getValue();
+                agentDisconnected(e.getKey(), s);
+                Thread.ofVirtual().start(() -> { try { s.close(CloseStatus.GOING_AWAY.withReason("silent")); } catch (Exception ignored) { } });
+            }
+        }
     }
 
     public void agentMessage(long deviceId, JsonNode m) {
         String type = m.path("type").asText();
+        live(deviceId).lastMsgAt = System.currentTimeMillis();
         switch (type) {
             case "hello" -> devices.findById(deviceId).ifPresent(d -> {
                 d.hostname = text(m, "hostname", d.hostname);
@@ -215,28 +294,31 @@ public class Hub {
                 d.agentVersion = text(m, "agentVersion", d.agentVersion);
                 d.agentHash = text(m, "agentHash", d.agentHash);
                 if (d.name == null || d.name.isBlank()) d.name = d.hostname;
-                LiveState l = live(deviceId);
-                if (m.hasNonNull("managementMode")) l.managementMode = text(m, "managementMode", l.managementMode);
-                if (m.hasNonNull("telemetryMode")) l.telemetryMode = text(m, "telemetryMode", l.telemetryMode);
                 devices.save(d);
                 deviceChanged(d);
-                if ("android".equalsIgnoreCase(d.platform)) {
-                    sendToAgent(deviceId, policyService.toAgentMessage(policyService.current()));
-                }
+                autoUpdater.onAgentHello(d);
             });
             case "heartbeat" -> handleHeartbeat(deviceId, m);
-            case "activity_logs" -> handleActivityLogs(deviceId, m);
+            case "update_progress" -> {
+                ObjectNode r = json.createObjectNode();
+                r.put("type", "agent_update");
+                r.put("deviceId", deviceId);
+                r.put("stage", m.path("stage").asText(""));
+                r.put("percent", m.path("percent").asInt(0));
+                r.put("message", m.path("message").asText(""));
+                broadcastTo(u -> u.atLeast(Role.OPERATOR), r);
+            }
             case "thumbnail" -> {
                 LiveState l = live(deviceId);
                 l.thumbnail = m.path("jpeg").asText(null);
                 l.thumbnailAt = Instant.now();
-                if (l.thumbnail != null) broadcast(Map.of("type", "thumbnail", "deviceId", deviceId, "jpeg", l.thumbnail));
+                if (l.thumbnail != null) sendThumbnail(deviceId, l.thumbnail);
             }
             case "command_result" -> {
                 ObjectNode r = m.deepCopy();
                 r.put("deviceId", deviceId);
                 commandResultListeners.forEach(l -> l.accept(r));
-                broadcast(r);
+                broadcastTo(u -> u.atLeast(Role.OPERATOR), r);
             }
             case "signal" -> {
                 RemoteSession s = sessions.get(m.path("sessionId").asText());
@@ -252,22 +334,6 @@ public class Hub {
         }
     }
 
-    public void ingestHttpTelemetry(Device d, JsonNode payload, String remoteIp) {
-        if (remoteIp != null && !remoteIp.isBlank()) {
-            d.ip = remoteIp;
-        }
-        if (payload.has("heartbeat") && payload.get("heartbeat").isObject()) {
-            handleHeartbeat(d.id, payload.get("heartbeat"));
-        } else {
-            d.lastSeen = Instant.now();
-            devices.save(d);
-            deviceChanged(d);
-        }
-        if (payload.has("events")) {
-            handleActivityLogs(d.id, payload);
-        }
-    }
-
     private void handleHeartbeat(long deviceId, JsonNode m) {
         LiveState l = live(deviceId);
         l.cpu = m.has("cpu") ? m.get("cpu").asDouble() : null;
@@ -276,34 +342,6 @@ public class Hub {
         l.uptime = m.has("uptime") ? m.get("uptime").asLong() : null;
         l.foregroundApp = m.path("foregroundApp").asText(null);
         l.foregroundTitle = m.path("foregroundTitle").asText(null);
-        l.lastTelemetryAt = Instant.now();
-
-        if (m.hasNonNull("batteryLevel")) l.batteryLevel = m.get("batteryLevel").asInt();
-        if (m.hasNonNull("charging")) l.charging = m.get("charging").asBoolean();
-        if (m.hasNonNull("chargeSource")) l.chargeSource = text(m, "chargeSource", null);
-        if (m.hasNonNull("batteryTempC")) l.batteryTempC = m.get("batteryTempC").asDouble();
-        if (m.hasNonNull("thermalStatus")) l.thermalStatus = text(m, "thermalStatus", null);
-        if (m.hasNonNull("storageUsed")) l.storageUsed = m.get("storageUsed").asLong();
-        if (m.hasNonNull("storageTotal")) l.storageTotal = m.get("storageTotal").asLong();
-        if (m.hasNonNull("screenInteractive")) l.screenInteractive = m.get("screenInteractive").asBoolean();
-        if (m.hasNonNull("powerSaveMode")) l.powerSaveMode = m.get("powerSaveMode").asBoolean();
-        if (m.hasNonNull("networkType")) l.networkType = text(m, "networkType", null);
-        if (m.hasNonNull("networkMetered")) l.networkMetered = m.get("networkMetered").asBoolean();
-        if (m.hasNonNull("vpnActive")) l.vpnActive = m.get("vpnActive").asBoolean();
-        if (m.hasNonNull("managementMode")) l.managementMode = text(m, "managementMode", null);
-        if (m.hasNonNull("securityPatch")) l.securityPatch = text(m, "securityPatch", null);
-        if (m.hasNonNull("deviceEncrypted")) l.deviceEncrypted = m.get("deviceEncrypted").asBoolean();
-        if (m.hasNonNull("screenLockEnforced")) l.screenLockEnforced = m.get("screenLockEnforced").asBoolean();
-        if (m.hasNonNull("usageAccessGranted")) l.usageAccessGranted = m.get("usageAccessGranted").asBoolean();
-        if (m.hasNonNull("accessibilityEnabled")) l.accessibilityEnabled = m.get("accessibilityEnabled").asBoolean();
-        if (m.hasNonNull("securityLoggingActive")) l.securityLoggingActive = m.get("securityLoggingActive").asBoolean();
-        if (m.hasNonNull("networkLoggingActive")) l.networkLoggingActive = m.get("networkLoggingActive").asBoolean();
-        if (m.hasNonNull("telemetryMode")) l.telemetryMode = text(m, "telemetryMode", null);
-        // Optional mobile telemetry; PC agents never send these, so they stay null for PCs.
-        l.battery = m.has("battery") && m.get("battery").canConvertToInt() ? Math.max(0, Math.min(100, m.get("battery").asInt())) : null;
-        l.network = m.has("network") ? trunc(m.get("network").asText(null), 40) : null;
-        l.formFactor = m.has("formFactor") ? trunc(m.get("formFactor").asText(null), 12) : null;
-        l.controlEnabled = m.has("controlEnabled") ? m.get("controlEnabled").asBoolean() : null;
 
         String hay = (nz(l.foregroundApp, "") + " " + nz(l.foregroundTitle, "")).toLowerCase(Locale.ROOT).replace(" ", "");
         final String alert = blocklist.stream()
@@ -318,52 +356,11 @@ public class Hub {
             devices.save(d);
             if (alert != null && !alert.equals(prev)) {
                 audit.log("system", "BLOCKED_APP", deviceLabel(d), alert + " (" + l.foregroundApp + ")");
-                broadcast(Map.of("type", "alert", "deviceId", deviceId, "device", deviceLabel(d), "message", alert));
+                analytics.alert(d.lab);
+                broadcastTo(u -> u.isStaff(), Map.of("type", "alert", "deviceId", deviceId, "device", deviceLabel(d), "message", alert));
             }
             deviceChanged(d);
         });
-    }
-
-    private static final Set<String> LOG_CATEGORIES = Set.of("APP_USAGE", "SCREEN_STATE", "SECURITY", "NETWORK", "POLICY");
-
-    private void handleActivityLogs(long deviceId, JsonNode m) {
-        JsonNode events = m.path("events");
-        if (!events.isArray() || events.isEmpty()) return;
-        List<DeviceActivityLog> batch = new ArrayList<>();
-        int count = 0;
-        for (JsonNode ev : events) {
-            if (++count > 100) break;
-            String cat = ev.path("category").asText("APP_USAGE").trim().toUpperCase(Locale.ROOT);
-            if (!LOG_CATEGORIES.contains(cat)) cat = "POLICY";
-            String eventType = text(ev, "eventType", "EVENT");
-            if (eventType == null || eventType.isBlank()) continue;
-
-            DeviceActivityLog row = new DeviceActivityLog();
-            row.deviceId = deviceId;
-            String ts = ev.path("timestamp").asText(null);
-            if (ts != null && !ts.isBlank()) {
-                try { row.timestamp = Instant.parse(ts); } catch (Exception ignored) { row.timestamp = Instant.now(); }
-            }
-            row.category = cat;
-            row.eventType = eventType.length() > 64 ? eventType.substring(0, 64) : eventType;
-            row.packageName = text(ev, "packageName", null);
-            row.appLabel = text(ev, "appLabel", null);
-            String det = ev.path("details").asText(null);
-            row.details = det == null || det.isBlank() ? null : (det.length() > 1000 ? det.substring(0, 1000) : det);
-            row.sourceFramework = text(ev, "sourceFramework", "UsageStatsManager");
-            batch.add(row);
-        }
-        if (batch.isEmpty()) return;
-        List<DeviceActivityLog> saved = activityLogs.saveAll(batch);
-        broadcast(Map.of("type", "activity_log_batch", "deviceId", deviceId, "events", saved));
-    }
-
-    public void broadcastMonitoringPolicy(MonitoringPolicy p) {
-        Map<String, Object> msg = policyService.toAgentMessage(p);
-        devices.findAll().stream()
-                .filter(d -> "android".equalsIgnoreCase(d.platform) && isOnline(d.id))
-                .forEach(d -> sendToAgent(d.id, msg));
-        broadcast(Map.of("type", "monitoring_policy", "policy", p));
     }
 
     private void handleSoftwareRequest(long deviceId, JsonNode m) {
@@ -389,7 +386,7 @@ public class Hub {
         r.reason = reason;
         requests.save(r);
         audit.log("student:" + studentId, "REQUEST_CREATED", deviceLabel(d), software + " (" + type + ")");
-        broadcast(Map.of("type", "request_new", "request", r));
+        broadcastTo(u -> u.atLeast(Role.OPERATOR), Map.of("type", "request_new", "request", r));
         send(agents.get(deviceId), Map.of("type", "notice", "level", "info", "message", "Request #" + r.id + " sent to the lab admin."));
         pushRequestsToAgent(deviceId);
     }
@@ -399,13 +396,20 @@ public class Hub {
     }
 
     public void requestUpdated(SoftwareRequest r) {
-        broadcast(Map.of("type", "request_update", "request", r));
+        broadcastTo(u -> u.atLeast(Role.OPERATOR), Map.of("type", "request_update", "request", r));
         if (r.deviceId != null) {
             send(agents.get(r.deviceId), Map.of("type", "notice", "level", "info",
                     "message", "Request #" + r.id + " (" + r.software + ") is now " + r.status
                             + (r.reply != null && !r.reply.isBlank() ? ": " + r.reply : "")));
             pushRequestsToAgent(r.deviceId);
         }
+    }
+
+    /** Sends updated per-PC uninstall password protection config to the paired agent (if online). */
+    public void pushTamperConfig(Device d) {
+        sendToAgent(d.id, Map.of("type", "tamper_config",
+                "tamperProtected", d.isTamperProtected(),
+                "uninstallHash", nz(d.uninstallPasswordHash, "")));
     }
 
     /** @return false if the agent is offline. */
@@ -418,19 +422,25 @@ public class Hub {
 
     // ------------------------------------------------------------------ consoles
 
-    public void consoleConnected(WebSocketSession raw, UserPrincipal user) {
+    /** @param watchesThumbnails the console will say which thumbnails it shows (watch_thumbnails) */
+    public void consoleConnected(WebSocketSession raw, UserPrincipal user, boolean watchesThumbnails) {
         WebSocketSession ws = wrap(raw);
-        consoles.put(raw.getId(), new Console(ws, user));
-        List<ObjectNode> list = devices.findAll().stream().map(this::view).toList();
+        Console c = new Console(ws, user, watchesThumbnails ? ConcurrentHashMap.newKeySet() : null);
+        consoles.put(raw.getId(), c);
+        List<ObjectNode> list = devices.findAll().stream().filter(d -> user.canSee(d.ownerUsername)).map(this::view).toList();
         send(ws, Map.of("type", "devices", "devices", list, "user", user.username(), "role", user.role().name(),
                 "iceServers", iceServers()));
-        live.forEach((id, l) -> {
-            if (l.thumbnail != null) send(ws, Map.of("type", "thumbnail", "deviceId", id, "jpeg", l.thumbnail));
-        });
+        if (c.watched() == null) {
+            live.forEach((id, l) -> {
+                if (l.thumbnail != null && user.canSee(ownerOf(id))) send(ws, Map.of("type", "thumbnail", "deviceId", id, "jpeg", l.thumbnail));
+            });
+            updateThumbnailDemand();
+        }
     }
 
     public void consoleDisconnected(WebSocketSession raw) {
-        consoles.remove(raw.getId());
+        Console gone = consoles.remove(raw.getId());
+        if (gone != null) updateThumbnailDemand();
         sessions.values().stream().filter(s -> s.consoleWsId().equals(raw.getId())).toList()
                 .forEach(s -> {
                     sendToAgent(s.deviceId(), Map.of("type", "signal", "sessionId", s.id(), "kind", "end"));
@@ -454,7 +464,64 @@ public class Hub {
                 if ("end".equals(m.path("kind").asText())) endSession(s, "viewer");
             }
             case "ping" -> send(c.ws(), Map.of("type", "pong"));
+            case "watch_thumbnails" -> watchThumbnails(c, m.path("deviceIds"));
             default -> log.debug("unknown console message {}", type);
+        }
+    }
+
+    // ------------------------------------------------------------------ thumbnails on demand
+
+    private void sendThumbnail(long deviceId, String jpeg) {
+        String msg;
+        try {
+            msg = json.writeValueAsString(Map.of("type", "thumbnail", "deviceId", deviceId, "jpeg", jpeg));
+        } catch (Exception e) {
+            return;
+        }
+        consoles.values().forEach(c -> {
+            if (!c.user().canSee(ownerOf(deviceId))) return;
+            if (c.watched() == null || c.watched().contains(deviceId)) send(c.ws(), msg);
+        });
+    }
+
+    private void watchThumbnails(Console c, JsonNode ids) {
+        Set<Long> w = c.watched();
+        if (w == null || !ids.isArray()) return;
+        Set<Long> next = new HashSet<>();
+        for (JsonNode id : ids) {
+            if (id.canConvertToLong() && canSee(c.user(), id.asLong())) next.add(id.asLong());
+            if (next.size() >= MAX_WATCHED) break;
+        }
+        for (Long id : next) {
+            if (w.contains(id)) continue;
+            // Show the last picture at once instead of waiting for the agent's next one.
+            LiveState l = live.get(id);
+            if (l != null && l.thumbnail != null) send(c.ws(), Map.of("type", "thumbnail", "deviceId", id, "jpeg", l.thumbnail));
+        }
+        w.retainAll(next);
+        w.addAll(next);
+        updateThumbnailDemand();
+    }
+
+    /**
+     * Works out how often each online agent should send a thumbnail and tells the agents whose
+     * interval changed: the fastest any watching console needs, 0 (off) when nobody watches.
+     */
+    private synchronized void updateThumbnailDemand() {
+        Map<Long, Integer> want = new HashMap<>();
+        for (Console c : consoles.values()) {
+            Set<Long> w = c.watched();
+            Collection<Long> ids = w == null
+                    ? agents.keySet().stream().filter(id -> c.user().canSee(ownerOf(id))).toList() : w;
+            int every = Math.max(THUMB_MIN_INTERVAL_MS, ids.size() * 1000 / THUMBS_PER_SEC_PER_CONSOLE);
+            for (Long id : ids) want.merge(id, every, Math::min);
+        }
+        for (Long id : agents.keySet()) {
+            int every = want.getOrDefault(id, 0);
+            Integer sent = thumbIntervalSent.get(id);
+            if (sent != null && sent == every) continue;
+            thumbIntervalSent.put(id, every);
+            sendToAgent(id, Map.of("type", "thumbnails", "intervalMs", every));
         }
     }
 
@@ -466,11 +533,16 @@ public class Hub {
             send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Device is offline"));
             return;
         }
-        if (wantControl && !c.user().atLeast(Role.OPERATOR)) {
+        if (!c.user().canSee(d.ownerUsername)) {
+            send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "You do not have access to this PC"));
+            return;
+        }
+        // Staff need OPERATOR to control; a client (USER) controls only the PCs assigned to them (checked above).
+        if (wantControl && c.user().role() != Role.USER && !c.user().atLeast(Role.OPERATOR)) {
             send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Your role can only view, not control"));
             return;
         }
-        if ("camera".equals(sessionMode) && !c.user().atLeast(Role.OPERATOR)) {
+        if ("camera".equals(sessionMode) && !c.user().atLeast(Role.OPERATOR)) { // clients never get the camera
             send(c.ws(), Map.of("type", "session_error", "deviceId", deviceId, "message", "Camera access requires operator or admin role"));
             return;
         }
@@ -486,6 +558,7 @@ public class Hub {
                 ? "REMOTE_CAMERA_START"
                 : (wantControl ? "REMOTE_CONTROL_START" : "REMOTE_VIEW_START");
         audit.log(c.user().username(), auditAction, deviceLabel(d), "session " + id);
+        analytics.session(d.lab, "camera".equals(sessionMode) ? "camera" : (wantControl ? "control" : "view"));
         deviceChanged(d);
     }
 

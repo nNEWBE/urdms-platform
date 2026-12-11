@@ -130,8 +130,8 @@ class _LoginPageState extends State<LoginPage> {
                 AppButton('Sign in', busy: _busy, expand: true, onPressed: _busy ? null : _login),
                 if (AgentBridge.supported) ...[
                   const SizedBox(height: 12),
-                  AppButton('Use this ${AgentBridge.onWindows ? 'PC' : 'phone'} as a managed device',
-                      icon: Icons.phonelink_setup_outlined,
+                  AppButton('Use this PC as a managed device',
+                      icon: Icons.desktop_windows_outlined,
                       variant: BtnVariant.ghost,
                       expand: true,
                       onPressed: () => openDeviceMode(Navigator.of(context))),
@@ -171,7 +171,7 @@ class _BrandPanel extends StatelessWidget {
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 440),
           child: Text(
-            'Monitor Windows PCs and Android devices, approve software requests and open a remote screen. Anyone at the device can always see when you are connected.',
+            'Monitor Windows PCs, approve software requests and open a remote screen. Anyone at the device can always see when you are connected.',
             style: context.tt.bodyLarge?.copyWith(color: const Color(0xFFA1A1AA)),
           ),
         ),

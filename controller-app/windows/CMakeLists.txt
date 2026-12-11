@@ -115,3 +115,12 @@ if(EXISTS "${URDMS_AGENT_DIST}")
   install(DIRECTORY "${URDMS_AGENT_DIST}/"
     DESTINATION "${CMAKE_INSTALL_PREFIX}/agent" COMPONENT Runtime)
 endif()
+
+# Ship the Visual C++ runtime DLLs (msvcp140, vcruntime140, ...) next to the exe so the app starts
+# on PCs that don't have the VC++ Redistributable installed.
+set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+include(InstallRequiredSystemLibraries)
+if(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+  install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
+    DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
+endif()

@@ -8,12 +8,20 @@ import '../core/live.dart';
 import '../main.dart' show themeMode, setTheme;
 import 'admin_pages.dart';
 import 'bottom_bar.dart';
+import 'analytics_page.dart';
 import 'dashboard_page.dart';
+import 'labs_page.dart';
+import 'my_pcs_page.dart';
+import 'update_ui.dart';
+import 'users_page.dart';
+import '../core/app_update.dart';
 import 'device_mode_page.dart';
 import 'device_page.dart';
-import 'jarvis_page.dart';
-import 'mobile_page.dart';
+import 'exam_alerts.dart';
+import 'exam_page.dart';
 import 'requests_page.dart';
+import 'share/class_hub.dart';
+import 'share/share_hub.dart';
 import 'settings_page.dart';
 import 'updates_page.dart';
 import 'kit.dart';
@@ -42,26 +50,42 @@ class _ShellState extends State<Shell> {
   int _index = 0;
   StreamSubscription? _sub;
 
-  List<_Dest> get _dests => [
-        _Dest('Lab Monitor', Icons.grid_view_outlined, Icons.grid_view_rounded, 'Monitor', () => const DashboardPage()),
-        _Dest('Requests', Icons.inbox_outlined, Icons.inbox_rounded, 'Monitor', () => const RequestsPage()),
-        _Dest('JARVIS', Icons.graphic_eq_rounded, Icons.graphic_eq_rounded, 'Monitor', () => const JarvisPage()),
-        _Dest('Mobile devices', Icons.smartphone_outlined, Icons.smartphone_rounded, 'Monitor', () => const MobilePage()),
-        if (AgentBridge.supported)
-          _Dest('Device mode', Icons.phonelink_setup_outlined, Icons.phonelink_setup_rounded, 'Monitor', () => const DeviceModePage()),
-        _Dest('Reports', Icons.insights_outlined, Icons.insights_rounded, 'Manage', () => const ReportsPage()),
-        _Dest('Software Catalog', Icons.apps_outlined, Icons.apps_rounded, 'Manage', () => const CatalogPage()),
-        _Dest('Blocklist', Icons.block_outlined, Icons.block_rounded, 'Manage', () => const BlocklistPage()),
-        _Dest('Users', Icons.manage_accounts_outlined, Icons.manage_accounts_rounded, 'Admin', () => const UsersPage(), adminOnly: true),
-        _Dest('Server', Icons.memory_outlined, Icons.memory_rounded, 'Admin', () => const ServerPage(), adminOnly: true),
-        _Dest('Updates', Icons.system_update_alt_outlined, Icons.system_update_alt_rounded, 'Admin', () => const UpdatesPage(), adminOnly: true),
-        _Dest('Audit Log', Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Admin', () => const AuditPage(), adminOnly: true),
-        _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded, 'Admin', () => const SettingsPage()),
-      ].where((d) => !d.adminOnly || Api.I.isAdmin).toList();
+  /// What each role may open. A client (USER) gets their own PCs and settings only; staff get the lab tools,
+  /// and the destinations that change things are filtered by role.
+  List<_Dest> get _dests {
+    if (Api.I.isClient) {
+      return [
+        _Dest('My PCs', Icons.computer_outlined, Icons.computer_rounded, 'Home', () => const MyPcsPage()),
+        _Dest('Share', Icons.swap_horiz_outlined, Icons.swap_horiz_rounded, 'Home', () => const ShareHubPage()),
+        _Dest('Class', Icons.school_outlined, Icons.school_rounded, 'Home', () => const ClassHubPage()),
+        _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded, 'Account', () => const SettingsPage()),
+      ];
+    }
+    return [
+      _Dest('Lab Monitor', Icons.grid_view_outlined, Icons.grid_view_rounded, 'Monitor', () => const DashboardPage()),
+      _Dest('Labs', Icons.meeting_room_outlined, Icons.meeting_room_rounded, 'Monitor', () => const LabsPage()),
+      _Dest('Analytics', Icons.insights_outlined, Icons.insights_rounded, 'Monitor', () => const AnalyticsPage()),
+      if (Api.I.isOperator) _Dest('Requests', Icons.inbox_outlined, Icons.inbox_rounded, 'Monitor', () => const RequestsPage()),
+      _Dest('Share', Icons.swap_horiz_outlined, Icons.swap_horiz_rounded, 'Monitor', () => const ShareHubPage()),
+      _Dest('Class', Icons.school_outlined, Icons.school_rounded, 'Monitor', () => const ClassHubPage()),
+      if (AgentBridge.supported && Api.I.isAdmin)
+        _Dest('Device mode', Icons.desktop_windows_outlined, Icons.desktop_windows_rounded, 'Manage', () => const DeviceModePage()),
+      if (Api.I.isOperator) _Dest('Exam mode', Icons.shield_outlined, Icons.shield_rounded, 'Manage', () => const ExamPage()),
+      _Dest('Software Catalog', Icons.apps_outlined, Icons.apps_rounded, 'Manage', () => const CatalogPage()),
+      _Dest('Blocklist', Icons.block_outlined, Icons.block_rounded, 'Manage', () => const BlocklistPage()),
+      _Dest('Users', Icons.manage_accounts_outlined, Icons.manage_accounts_rounded, 'Admin', () => const UsersPage(), adminOnly: true),
+      _Dest('Updates', Icons.system_update_alt_outlined, Icons.system_update_alt_rounded, 'Admin', () => const UpdatesPage(), adminOnly: true),
+      _Dest('Audit Log', Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Admin', () => const AuditPage(), adminOnly: true),
+      _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded, 'Admin', () => const SettingsPage()),
+    ].where((d) => !d.adminOnly || Api.I.isAdmin).toList();
+  }
 
   @override
   void initState() {
     super.initState();
+    AppUpdater.I.addListener(_onUpdate);
+    AppUpdater.I.start();
+    if (AgentBridge.onWindows) _resumeAgent();
     // Pop-up notification for blocked-app alerts and new student requests.
     _sub = Live.I.events.listen((m) {
       if (!mounted) return;
@@ -79,6 +103,8 @@ class _ShellState extends State<Shell> {
             onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: m['deviceId'] as int))),
           ),
         ));
+      } else if (m['type'] == 'exam_violation') {
+        ExamAlerts.show(context, m, onOpen: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: m['deviceId'] as int))));
       } else if (m['type'] == 'request_new') {
         final r = m['request'];
         toast(context, 'New request from ${r['deviceName']}: ${r['software']}');
@@ -86,8 +112,28 @@ class _ShellState extends State<Shell> {
     });
   }
 
+  /// After an in-place update (or a reboot) the console comes back by itself; bring a paired agent back with it.
+  Future<void> _resumeAgent() async {
+    try {
+      final st = await AgentBridge.status.first;
+      if (st.paired && st.autoStart && !st.running) await AgentBridge.start();
+    } catch (_) {}
+  }
+
+  bool _dialogOpen = false;
+  void _onUpdate() {
+    final u = AppUpdater.I;
+    if (!mounted || _dialogOpen || !u.shouldAnnounce || !u.canInstallHere) return;
+    _dialogOpen = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (mounted) await showUpdateDialog(context);
+      _dialogOpen = false;
+    });
+  }
+
   @override
   void dispose() {
+    AppUpdater.I.removeListener(_onUpdate);
     _sub?.cancel();
     super.dispose();
   }
@@ -111,16 +157,18 @@ class _ShellState extends State<Shell> {
       child: KeyedSubtree(key: ValueKey(_index), child: dests[_index].page()),
     );
 
+    final withBanner = Column(children: [const UpdateBanner(), Expanded(child: page)]);
     if (wide) {
       return Scaffold(
         body: Row(children: [
           _Sidebar(dests: dests, index: _index, extended: width >= 1180, onSelect: _go),
-          Expanded(child: page),
+          Expanded(child: withBanner),
         ]),
       );
     }
 
     final bottomIndex = _index < 3 ? _index : 3;
+    if (dests.length <= 3) return _phoneSimple(dests);
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 16,
@@ -131,7 +179,7 @@ class _ShellState extends State<Shell> {
         ]),
         actions: const [Padding(padding: EdgeInsets.only(right: 16), child: _ConnectionPill())],
       ),
-      body: page,
+      body: withBanner,
       // Not extendBody: the body ends above the bar, so no page content is ever hidden.
       bottomNavigationBar: ValueListenableBuilder<ShellAction?>(
         valueListenable: shellAction,
@@ -143,7 +191,7 @@ class _ShellState extends State<Shell> {
           } else if (Api.I.isAdmin) {
             action = BarAction(Icons.add_rounded, 'Add device', () => showPairingDialog(context, null));
           }
-          // Visual order: Lab Monitor, Requests | JARVIS, More.
+          // Visual order: Lab Monitor, Requests | third page (Reports, or Device mode on Windows), More.
           const order = [0, 1, 2, 3];
           return NotchedNavBar(
             selected: bottomIndex,
@@ -162,6 +210,27 @@ class _ShellState extends State<Shell> {
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// Phones with only a couple of destinations (a client account): a plain bottom navigation bar.
+  Widget _phoneSimple(List<_Dest> dests) {
+    final page = Column(children: [const UpdateBanner(), Expanded(child: AnimatedSwitcher(duration: kFast, child: KeyedSubtree(key: ValueKey(_index), child: dests[_index].page())))]);
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 16,
+        title: Row(children: [const BrandMark(size: 26), const SizedBox(width: 12), Expanded(child: Text(dests[_index].label))]),
+        actions: [
+          const Padding(padding: EdgeInsets.only(right: 4), child: _ConnectionPill()),
+          IconButton(tooltip: 'Sign out', icon: const Icon(Icons.logout_rounded), onPressed: () => Api.I.logout()),
+        ],
+      ),
+      body: page,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: _go,
+        destinations: [for (final d in dests) NavigationDestination(icon: Icon(d.icon), selectedIcon: Icon(d.iconOn), label: d.label)],
       ),
     );
   }
@@ -278,7 +347,7 @@ class _UserTile extends StatelessWidget {
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(name, style: context.tt.titleSmall, overflow: TextOverflow.ellipsis),
-            Text(Api.I.role ?? '', style: context.tt.bodySmall),
+            Text(Api.roleLabel(Api.I.role), style: context.tt.bodySmall),
           ]),
         ),
         ValueListenableBuilder<ThemeMode>(

@@ -25,7 +25,13 @@ public final class AgentState {
     }
 
     /** Keeps the file in step with the server link until the JVM exits. */
+    private static volatile ServerConnection current;
+
+    /** The live server connection (for exam mode's network check), or null before start-up. */
+    public static ServerConnection connection() { return current; }
+
     static void publish(ServerConnection conn) {
+        current = conn;
         write("connecting");
         Runtime.getRuntime().addShutdownHook(new Thread(AgentState::clear));
         Thread t = new Thread(() -> {

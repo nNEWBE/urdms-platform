@@ -40,10 +40,18 @@ public final class TrayUi {
         menu.addSeparator();
         menu.add(request);
         menu.add(history);
-        if (cfg.allowExit) {
+        if (cfg.allowExit && !TamperGuard.isProtectedLocal()) {
             menu.addSeparator();
             MenuItem exit = new MenuItem("Exit agent");
-            exit.addActionListener(e -> System.exit(0));
+            exit.addActionListener(e -> {
+                if (TamperGuard.isProtectedLocal() || TamperGuard.isProtectedEffective(cfg)) {
+                    JOptionPane.showMessageDialog(null,
+                            "Closing URDMS Agent is blocked by lab tamper protection.",
+                            "URDMS Agent", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+                System.exit(0);
+            });
             menu.add(exit);
         }
         icon = new TrayIcon(makeIcon(new Color(120, 120, 120)), "URDMS Agent", menu);

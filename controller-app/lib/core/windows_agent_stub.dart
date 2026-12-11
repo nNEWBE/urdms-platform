@@ -16,6 +16,9 @@ class WindowsAgent {
   Stream<AgentStatus> watch() => const Stream.empty();
   Future<AgentStatus> pair(String server, String code) async => _no();
   Future<AgentStatus> start() async => _no();
-  Future<AgentStatus> stop() async => _no();
-  Future<AgentStatus> unpair() async => _no();
+  Future<AgentStatus> stop({String? password}) async => _no();
+  Future<AgentStatus> unpair({String? password}) async => _no();
+  Future<AgentStatus> setAutoStart(bool on, {String? password}) async => _no();
+  Future<bool> firewallAllowed() async => true;
+  Future<bool> isTamperProtected() async => false;
 }

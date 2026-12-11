@@ -66,7 +66,9 @@ class AppPalette extends ThemeExtension<AppPalette> {
   }
 }
 
-const String kFont = 'Geist';
+/// Inter for interface text, Manrope for headings and big numbers (both bundled, see pubspec.yaml).
+const String kFont = 'Inter';
+const String kDisplayFont = 'Manrope';
 const String kMonoFont = 'GeistMono';
 const List<String> kFontFallback = ['NotoSansBengali'];
 
@@ -110,12 +112,12 @@ ThemeData buildTheme(Brightness b) {
   // shadcn-style: the primary action is ink (near-white on dark, near-black on light).
   final ink = dark ? const Color(0xFFFAFAFA) : const Color(0xFF18181B);
   final onInk = dark ? const Color(0xFF18181B) : const Color(0xFFFAFAFA);
-  final bg = dark ? const Color(0xFF09090B) : const Color(0xFFFAFAFA);
-  final surface = dark ? const Color(0xFF0F0F12) : Colors.white;
-  final line = dark ? const Color(0xFF26262B) : const Color(0xFFE4E4E7);
+  final bg = dark ? const Color(0xFF07080A) : const Color(0xFFF6F7F9);
+  final surface = dark ? const Color(0xFF0D0F12) : Colors.white;
+  final line = dark ? const Color(0xFF22262C) : const Color(0xFFE3E6EB);
   final onSurface = dark ? const Color(0xFFFAFAFA) : const Color(0xFF18181B);
   final muted = dark ? const Color(0xFFA1A1AA) : const Color(0xFF63636B);
-  final fill = dark ? const Color(0xFF1B1B1F) : const Color(0xFFF4F4F5);
+  final fill = dark ? const Color(0xFF171A1F) : const Color(0xFFF0F2F5);
 
   final scheme = ColorScheme.fromSeed(seedColor: pal.accent, brightness: b).copyWith(
     primary: ink,
@@ -145,21 +147,24 @@ ThemeData buildTheme(Brightness b) {
   TextStyle t(double size, FontWeight w, {double ls = 0, double h = 1.4, Color? c}) => TextStyle(
       fontFamily: kFont, fontFamilyFallback: kFontFallback, fontSize: size, fontWeight: w, letterSpacing: ls, height: h, color: c ?? onSurface);
 
+  TextStyle d(double size, FontWeight w, {double ls = 0, double h = 1.2}) => TextStyle(
+      fontFamily: kDisplayFont, fontFamilyFallback: kFontFallback, fontSize: size, fontWeight: w, letterSpacing: ls, height: h, color: onSurface);
+
   // Type scale (px): 48/40/32 display, 30/26/22 headline, 18/15/14 title, 15/14/12.5 body, 14/12.5/11.5 label.
   // Headings tighten with size; small text stays open.
   final text = TextTheme(
-    displayLarge: t(48, FontWeight.w600, ls: -1.6, h: 1.05),
-    displayMedium: t(40, FontWeight.w600, ls: -1.2, h: 1.08),
-    displaySmall: t(32, FontWeight.w600, ls: -1.0, h: 1.12),
-    headlineLarge: t(30, FontWeight.w600, ls: -0.8, h: 1.15),
-    headlineMedium: t(26, FontWeight.w600, ls: -0.6, h: 1.15),
-    headlineSmall: t(22, FontWeight.w600, ls: -0.45, h: 1.2),
-    titleLarge: t(18, FontWeight.w600, ls: -0.25, h: 1.25),
+    displayLarge: d(48, FontWeight.w700, ls: -1.6, h: 1.05),
+    displayMedium: d(40, FontWeight.w700, ls: -1.2, h: 1.08),
+    displaySmall: d(32, FontWeight.w700, ls: -1.0, h: 1.12),
+    headlineLarge: d(30, FontWeight.w700, ls: -0.8, h: 1.15),
+    headlineMedium: d(26, FontWeight.w700, ls: -0.6, h: 1.15),
+    headlineSmall: d(22, FontWeight.w700, ls: -0.45, h: 1.2),
+    titleLarge: d(18, FontWeight.w700, ls: -0.25, h: 1.25),
     titleMedium: t(15, FontWeight.w600, ls: -0.1, h: 1.3),
     titleSmall: t(14, FontWeight.w600, h: 1.3),
     bodyLarge: t(15, FontWeight.w400, h: 1.5),
     bodyMedium: t(14, FontWeight.w400, h: 1.45),
-    bodySmall: t(12.5, FontWeight.w400, h: 1.4, c: muted),
+    bodySmall: t(12.5, FontWeight.w400, h: 1.45, c: muted),
     labelLarge: t(14, FontWeight.w500, h: 1.2),
     labelMedium: t(12.5, FontWeight.w500, h: 1.2),
     labelSmall: t(11.5, FontWeight.w500, ls: 0.1, h: 1.2),

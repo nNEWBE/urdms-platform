@@ -2,9 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'api.dart';
+import 'app_update.dart';
+
+/// Live progress of an agent updating itself ("downloading", "verifying", "restarting", "failed").
+class AgentUpdateProgress {
+  final String stage, message;
+  final int percent;
+  const AgentUpdateProgress(this.stage, this.percent, this.message);
+}
 
 class AlertItem {
   final int deviceId;
@@ -16,14 +25,36 @@ class AlertItem {
 
 /// Real-time console connection (/ws/console): device list, live stats, thumbnails,
 /// alerts and WebRTC signaling. Reconnects automatically.
-class Live extends ChangeNotifier {
+class Live extends ChangeNotifier with WidgetsBindingObserver {
   Live._();
   static final Live I = Live._();
 
   final Map<int, Map<String, dynamic>> devices = {};
+
+  /// Agents that are updating themselves right now, keyed by device id.
+  final Map<int, AgentUpdateProgress> agentUpdates = {};
+  final Set<int> _restartSeenOffline = {};
   final Map<int, ValueNotifier<Uint8List?>> _thumbs = {};
   final List<AlertItem> alerts = [];
   List<dynamic> iceServers = [];
+
+  /// Labs with their rows x seats layout (staff only; empty for a client account).
+  List<Map<String, dynamic>> labs = [];
+  Future<void> loadLabs() async {
+    if (!Api.I.isStaff) return;
+    try {
+      final r = await Api.I.get('/api/labs');
+      labs = [for (final l in (r as List)) Map<String, dynamic>.from(l as Map)];
+      notifyListeners();
+    } catch (_) {}
+  }
+  Map<String, dynamic>? labNamed(String? name) {
+    if (name == null) return null;
+    for (final l in labs) {
+      if ((l['name'] as String).toLowerCase() == name.toLowerCase()) return l;
+    }
+    return null;
+  }
   String status = 'disconnected';
 
   final _signals = StreamController<Map<String, dynamic>>.broadcast();
@@ -49,8 +80,52 @@ class Live extends ChangeNotifier {
 
   ValueNotifier<Uint8List?> thumb(int id) => _thumbs.putIfAbsent(id, () => ValueNotifier(null));
 
+  // Thumbnails on demand: the server forwards (and agents send) only the thumbnails some console
+  // shows. [ThumbBuilder] counts the visible tiles per device; the set goes to the server, debounced.
+  final Map<int, int> _watching = {};
+  Timer? _watchDebounce;
+  bool _foreground = true;
+  bool _observing = false;
+
+  void watchThumb(int id) {
+    _watching[id] = (_watching[id] ?? 0) + 1;
+    if (_watching[id] == 1) _watchChanged();
+  }
+
+  void unwatchThumb(int id) {
+    final n = (_watching[id] ?? 0) - 1;
+    if (n > 0) {
+      _watching[id] = n;
+    } else if (_watching.remove(id) != null) {
+      _watchChanged();
+    }
+  }
+
+  void _watchChanged() {
+    _watchDebounce?.cancel();
+    _watchDebounce = Timer(const Duration(milliseconds: 300), _sendWatch);
+  }
+
+  void _sendWatch() => send({
+        'type': 'watch_thumbnails',
+        // Nothing while the app is in the background: no one is looking.
+        'deviceIds': _foreground ? _watching.keys.toList() : <int>[],
+      });
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    if (fg == _foreground) return;
+    _foreground = fg;
+    _sendWatch();
+  }
+
   /// Idempotent; safe to call from build methods (work is deferred to a microtask).
   void connect() {
+    if (!_observing) {
+      _observing = true;
+      WidgetsBinding.instance.addObserver(this);
+    }
     if (_wanted) return;
     _wanted = true;
     _backoff = 1;
@@ -81,7 +156,8 @@ class Live extends ChangeNotifier {
     status = 'connecting';
     notifyListeners();
     try {
-      _ch = WebSocketChannel.connect(Uri.parse(Api.I.wsUrl('/ws/console')));
+      // thumbs=watch: this console says which thumbnails it shows (an older server ignores it).
+      _ch = WebSocketChannel.connect(Uri.parse('${Api.I.wsUrl('/ws/console')}&thumbs=watch'));
     } catch (e) {
       _scheduleRetry();
       return;
@@ -121,11 +197,47 @@ class Live extends ChangeNotifier {
           devices[d['id'] as int] = Map<String, dynamic>.from(d);
         }
         iceServers = (m['iceServers'] as List?) ?? [];
+        _sendWatch(); // a fresh connection starts with nothing watched
         notifyListeners();
+        loadLabs();
+        break;
+      case 'app_update':
+        AppUpdater.I.apply(Map<String, dynamic>.from(m['manifest'] as Map));
+        break;
+      case 'agent_update':
+        final id = (m['deviceId'] as num).toInt();
+        final stage = (m['stage'] ?? '').toString();
+        agentUpdates[id] = AgentUpdateProgress(stage, (m['percent'] as num?)?.toInt() ?? 0, (m['message'] ?? '').toString());
+        notifyListeners();
+        if (stage == 'failed') {
+          Timer(const Duration(seconds: 20), () {
+            if (agentUpdates[id]?.stage == 'failed') {
+              agentUpdates.remove(id);
+              notifyListeners();
+            }
+          });
+        }
+        break;
+      case 'labs_changed':
+        loadLabs();
         break;
       case 'device_update':
         final d = Map<String, dynamic>.from(m['device']);
         devices[d['id'] as int] = d;
+        final upd = agentUpdates[d['id'] as int];
+        if (upd != null && upd.stage != 'failed') {
+          final did = d['id'] as int;
+          if (d['online'] != true) {
+            // Offline mid-download means the update was interrupted; offline after "restarting" is the swap itself.
+            if (upd.stage == 'restarting') {
+              _restartSeenOffline.add(did);
+            } else {
+              agentUpdates.remove(did);
+            }
+          } else if (_restartSeenOffline.remove(did)) {
+            agentUpdates.remove(did);
+          }
+        }
         notifyListeners();
         break;
       case 'device_removed':
@@ -195,17 +307,50 @@ String fmtUptime(num? s) {
   return '${d.inMinutes}m';
 }
 
-/// True for devices enrolled by the Android agent (phones and tablets).
-bool isMobileDevice(Map<String, dynamic> d) => (d['platform'] ?? '').toString().toLowerCase() == 'android';
+/// A device's live thumbnail. While this widget is mounted and its route is on screen, the device
+/// counts as watched, so the server sends its thumbnails to this console (and the agent sends them).
+class ThumbBuilder extends StatefulWidget {
+  final int id;
+  final ValueWidgetBuilder<Uint8List?> builder;
+  const ThumbBuilder({super.key, required this.id, required this.builder});
 
-/// "Tablet" or "Phone" (the agent reports formFactor; older agents fall back to "Phone").
-String mobileKind(Map<String, dynamic> d) => d['formFactor'] == 'tablet' ? 'Tablet' : 'Phone';
-
-/// Battery percent if the agent reported one.
-int? batteryOf(Map<String, dynamic> d) {
-  final v = d['battery'] ?? d['batteryLevel']; // older Android agents send battery, the managed agent batteryLevel
-  return v is num ? v.round() : null;
+  @override
+  State<ThumbBuilder> createState() => _ThumbBuilderState();
 }
 
-/// Network type if the agent reported one (Wi-Fi, Mobile data, ... or the managed agent's WIFI / CELLULAR).
-String? networkOf(Map<String, dynamic> d) => (d['network'] ?? d['networkType'])?.toString();
+class _ThumbBuilderState extends State<ThumbBuilder> {
+  bool _on = false;
+
+  void _set(bool on) {
+    if (on == _on) return;
+    _on = on;
+    on ? Live.I.watchThumb(widget.id) : Live.I.unwatchThumb(widget.id);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // TickerMode turns off for routes covered by another page (e.g. a remote session on top of the
+    // dashboard), so covered tiles stop costing bandwidth.
+    _set(TickerMode.valuesOf(context).enabled);
+  }
+
+  @override
+  void didUpdateWidget(ThumbBuilder old) {
+    super.didUpdateWidget(old);
+    if (old.id != widget.id && _on) {
+      Live.I.unwatchThumb(old.id);
+      Live.I.watchThumb(widget.id);
+    }
+  }
+
+  @override
+  void dispose() {
+    _set(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<Uint8List?>(valueListenable: Live.I.thumb(widget.id), builder: widget.builder);
+}

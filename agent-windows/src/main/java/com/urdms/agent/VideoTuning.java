@@ -186,14 +186,79 @@ public final class VideoTuning {
         source.setMaxFrameSize(o.maxWidth(), o.maxHeight());
     }
 
+    /** Bandwidth-estimate floor, start point and cap, in bits per second. */
+    record Limits(int min, int start, int max) {}
+
+    /** The fast profile, for a direct (LAN or hole-punched) connection. */
+    static Limits lanLimits(Options o) { return new Limits(o.minBitrate(), o.startBitrate(), o.maxBitrate()); }
+
+    /**
+     * The safe profile: every session starts with it and keeps it while it runs through the TURN
+     * relay. The relay is TCP port 80 on the server, so loss turns into delay instead of drops, and
+     * the LAN profile's 3 Mbps floor kept the bandwidth estimator from backing off. A few sessions
+     * sharing one site's upload then saturated it and all of them timed out (measured on a 2.7 Mbps
+     * uplink: 2 sessions survived, 4 did not). Starting at 10 Mbps was just as harmful: before the
+     * path is known, one second at that rate queues megabytes in the TCP buffers, i.e. seconds of lag.
+     */
+    static Limits relayLimits() {
+        return new Limits(integer("urdms.video.relayMinBitrate", 100_000),
+                integer("urdms.video.relayStartBitrate", 500_000),
+                integer("urdms.video.relayMaxBitrate", 1_200_000));
+    }
+
+    /** Applies bitrate limits to a live connection (bandwidth estimate and the encoder). */
+    static void applyLimits(RTCPeerConnection pc, RTCRtpSender sender, Limits l) {
+        try {
+            pc.setBitrate(l.min(), l.start(), l.max());
+        } catch (Throwable e) {
+            Log.warn("Could not set the bitrate: " + e.getMessage());
+        }
+        try {
+            RTCRtpSendParameters p = sender.getParameters();
+            for (RTCRtpEncodingParameters e : p.encodings) {
+                e.maxBitrate = l.max();
+                // Without a floor the bandwidth estimator starts low and takes seconds to ramp up.
+                e.minBitrate = l.min();
+            }
+            sender.setParameters(p);
+        } catch (Exception e) {
+            Log.warn("Could not set encoder limits: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Caps an audio sender (the PC's system sound) on the relay. Audio is not throttled by the
+     * video bandwidth estimate, and with 8 relayed sessions on a 2.7 Mbps uplink the system sound
+     * alone kept the link queued (round trips of 7-17 s); without it all 8 stayed at ~100 ms.
+     */
+    static void capAudio(RTCRtpSender audio) {
+        try {
+            RTCRtpSendParameters p = audio.getParameters();
+            for (RTCRtpEncodingParameters e : p.encodings) e.maxBitrate = integer("urdms.audio.relayMaxBitrate", 24_000);
+            audio.setParameters(p);
+        } catch (Exception e) {
+            Log.warn("Could not cap the system sound bitrate: " + e.getMessage());
+        }
+    }
+
+    /** Same as {@link #prepareSender(PeerConnectionFactory, RTCPeerConnection, RTCRtpSender, Options, boolean)} with the LAN profile. */
+    public static void prepareSender(PeerConnectionFactory factory, RTCPeerConnection pc, RTCRtpSender sender, Options o) {
+        prepareSender(factory, pc, sender, o, false);
+    }
+
     /**
      * Codec order, header extensions, encoder limits and the starting bandwidth estimate for the
      * screen track. Call after addTrack and before createOffer.
+     *
+     * @param startSafe start with {@link #relayLimits()}; the caller switches to {@link #lanLimits}
+     *                  once the connection turns out to be direct
      */
-    public static void prepareSender(PeerConnectionFactory factory, RTCPeerConnection pc, RTCRtpSender sender, Options o) {
-        if (o.startBitrate() > 0) {
+    public static void prepareSender(PeerConnectionFactory factory, RTCPeerConnection pc, RTCRtpSender sender, Options o,
+                                     boolean startSafe) {
+        Limits limits = startSafe ? relayLimits() : lanLimits(o);
+        if (startSafe || o.startBitrate() > 0) {
             try {
-                pc.setBitrate(o.minBitrate(), o.startBitrate(), o.maxBitrate());
+                pc.setBitrate(limits.min(), limits.start(), limits.max());
             } catch (Throwable e) {
                 Log.warn("Could not set the start bitrate: " + e.getMessage());
             }
@@ -224,9 +289,8 @@ public final class VideoTuning {
             // scale the picture down rather than drop to a slideshow.
             p.degradationPreference = RTCDegradationPreference.MAINTAIN_FRAMERATE;
             for (RTCRtpEncodingParameters e : p.encodings) {
-                e.maxBitrate = o.maxBitrate();
-                // Without a floor the bandwidth estimator starts low and takes seconds to ramp up.
-                e.minBitrate = o.minBitrate();
+                e.maxBitrate = limits.max();
+                e.minBitrate = limits.min();
                 e.maxFramerate = (double) o.fps();
                 e.networkPriority = RTCPriorityType.HIGH;
             }

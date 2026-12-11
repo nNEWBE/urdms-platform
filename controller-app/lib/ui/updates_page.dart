@@ -134,8 +134,21 @@ class _UpdatesPageState extends State<UpdatesPage> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (published) ...[
                 SelectableText('sha256 ${_publishedHash.substring(0, 16)}…', style: context.tt.bodySmall),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
               ],
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Icon(Icons.autorenew_rounded, size: 16, color: context.pal.accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Automatic: when a release is deployed to the server, every online lab PC that runs another build '
+                    'updates itself (never while someone is connected to it), and PCs that were off do so as soon as they reconnect. '
+                    'The buttons below are for pushing it right now.',
+                    style: context.tt.bodySmall,
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 12),
               if (!AgentBridge.onWindows)
                 Text(
                   'Publishing needs the Windows console, which is the build that ships the agent. '
@@ -179,7 +192,18 @@ class _UpdatesPageState extends State<UpdatesPage> {
                     leading: const IconTile(Icons.computer_rounded),
                     title: (d['name'] ?? d['hostname'] ?? 'Device ${d['id']}').toString(),
                     subtitle: _subtitle(d),
-                    trailing: _busy && _progress.containsKey(d['id'])
+                    trailing: Live.I.agentUpdates[d['id']] != null && Live.I.agentUpdates[d['id']]!.stage != 'failed'
+                        ? SizedBox(
+                            width: 120,
+                            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                              Text(Live.I.agentUpdates[d['id']]!.stage == 'downloading' ? '${Live.I.agentUpdates[d['id']]!.percent}%' : 'Installing…',
+                                  style: context.tt.labelMedium),
+                              const SizedBox(height: 4),
+                              LinearProgressIndicator(
+                                  value: Live.I.agentUpdates[d['id']]!.stage == 'downloading' ? Live.I.agentUpdates[d['id']]!.percent / 100 : null),
+                            ]),
+                          )
+                        : _busy && _progress.containsKey(d['id'])
                         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : AppButton('Update',
                             variant: BtnVariant.outline,
@@ -194,6 +218,8 @@ class _UpdatesPageState extends State<UpdatesPage> {
   }
 
   String _subtitle(Map<String, dynamic> d) {
+    final live = Live.I.agentUpdates[d['id']];
+    if (live != null) return live.message;
     final note = _progress[d['id']];
     if (note != null) return note;
     if (d['online'] != true) return 'Offline · will not update until it reconnects';

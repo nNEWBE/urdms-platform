@@ -103,7 +103,7 @@ public class WsConfig implements WebSocketConfigurer {
                 return;
             }
             s.getAttributes().put("user", p);
-            hub.consoleConnected(s, p);
+            hub.consoleConnected(s, p, "watch".equals(query(s, "thumbs")));
         }
 
         @Override

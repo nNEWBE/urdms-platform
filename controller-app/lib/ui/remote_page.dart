@@ -59,13 +59,15 @@ class _RemotePageState extends State<RemotePage> {
   Timer? _barTimer;
   VoidCallback? _unwatchFullscreen;
 
-  // Voice call. The agent offers an audio channel in control sessions; [_audioSender]
-  // is set when it did. The device user decides separately whether their microphone joins.
+  // Voice call & device playback audio.
   RTCRtpSender? _audioSender;
   MediaStream? _micStream;
   bool _talking = false;
   bool _voiceBusy = false;
   String _remoteVoice = 'off'; // asking | mic_on | listen_only | unavailable | off
+  bool _hasDeviceAudio = false;
+  bool _hearSound = true;
+  MediaStreamTrack? _soundTrack;
 
   // Camera stream metadata reported by the agent over the input channel when camera == true.
   List<Map<String, dynamic>> _cameras = [];
@@ -104,9 +106,8 @@ class _RemotePageState extends State<RemotePage> {
       case 'session_created':
         if (_sessionId != null) return;
         _sessionId = m['sessionId'];
-        _setState(_android
-            ? (widget.camera ? 'Waiting for the device user to allow camera...' : 'Waiting for the device user to tap Allow on the phone...')
-            : 'Connecting peer-to-peer...');
+        _setState('Connecting peer-to-peer...');
+        _startConnectWatchdog();
         await _createPeer(List<dynamic>.from(m['iceServers'] ?? []));
         break;
       case 'signal':
@@ -164,9 +165,11 @@ class _RemotePageState extends State<RemotePage> {
 
   void _startConnectWatchdog() {
     _connectWatchdog?.cancel();
-    _connectWatchdog = Timer(const Duration(seconds: 25), () {
+    _connectWatchdog = Timer(const Duration(seconds: 12), () {
       if (!mounted || _connected || _ended) return;
-      _setState('Still connecting — devices may be behind mobile/Wi-Fi NAT (check TURN server port 3478)');
+      _setState(_remoteSet
+          ? 'Still connecting. The PC and this viewer are on different networks and the relay (TURN, port 3478 on the server) is not reachable.'
+          : 'The PC has not answered yet. Its agent may be starting up or outdated; try again in a moment.');
     });
   }
 
@@ -254,6 +257,15 @@ class _RemotePageState extends State<RemotePage> {
           setState(() {
             _cameras = list;
             _activeCameraId = m['active']?.toString();
+          });
+        }
+      } else if (m['t'] == 'sound_status') {
+        final avail = m['available'] == true;
+        final on = m['on'] != false;
+        if (mounted) {
+          setState(() {
+            _hasDeviceAudio = _hasDeviceAudio || avail;
+            if (avail) _hearSound = on;
           });
         }
       }
@@ -498,21 +510,64 @@ class _RemotePageState extends State<RemotePage> {
 
   // ---------------------------------------------------------------- voice call
 
-  /// The agent's offer carries an audio channel when the PC can do voice. Answer it
-  /// send-and-receive, so starting a call later only attaches a microphone - no renegotiation.
+  /// Configures audio transceivers from the SDP offer:
+  /// - `sendrecv` transceiver in control sessions powers the two-way voice call (`_audioSender`).
+  /// - `sendonly` (or shared `sendrecv` on Android) audio carries device playback sound (`_soundTrack`).
   Future<void> _prepareVoice(String offerSdp) async {
-    if (!widget.control || !offerSdp.contains('m=audio')) return;
+    if (!offerSdp.contains('m=audio')) return;
+    final sendRecvMids = <String>{};
+    final sendOnlyMids = <String>{};
+    for (final sec in offerSdp.split('\nm=')) {
+      if (!sec.startsWith('audio ') && !sec.startsWith('m=audio ')) continue;
+      final mid = RegExp(r'^a=mid:([^\r\n]+)', multiLine: true).firstMatch(sec)?.group(1)?.trim();
+      if (mid == null || mid.isEmpty) continue;
+      if (sec.contains('a=sendonly')) {
+        sendOnlyMids.add(mid);
+      } else if (sec.contains('a=sendrecv')) {
+        sendRecvMids.add(mid);
+      }
+    }
     try {
       for (final t in await _pc!.getTransceivers()) {
-        if (t.receiver.track?.kind == 'audio') {
+        if (t.receiver.track?.kind != 'audio') continue;
+        _hasDeviceAudio = true;
+        final mid = t.mid;
+        final isSendOnly = sendOnlyMids.contains(mid);
+        final isVoice = widget.control && !isSendOnly && (sendRecvMids.isEmpty || sendRecvMids.contains(mid));
+        if (isVoice) {
           await t.setDirection(TransceiverDirection.SendRecv);
-          _audioSender = t.sender;
+          _audioSender ??= t.sender;
+          _soundTrack ??= t.receiver.track;
+        } else {
+          await t.setDirection(TransceiverDirection.RecvOnly);
+          _soundTrack = t.receiver.track;
         }
       }
+      _soundTrack?.enabled = _hearSound;
     } catch (_) {
       _audioSender = null;
     }
     if (mounted) setState(() {});
+  }
+
+  void _toggleSound() {
+    setState(() => _hearSound = !_hearSound);
+    _soundTrack?.enabled = _hearSound;
+    _send({'t': 'sound', 'on': _hearSound}, always: true);
+  }
+
+  Widget _soundButton({double size = 22}) {
+    final p = context.pal;
+    return IconButton(
+      tooltip: _hearSound ? 'Mute device sound' : 'Hear device sound',
+      isSelected: _hearSound,
+      onPressed: _toggleSound,
+      style: IconButton.styleFrom(
+        foregroundColor: Colors.white,
+        backgroundColor: _hearSound ? p.info.withValues(alpha: 0.3) : null,
+      ),
+      icon: Icon(_hearSound ? Icons.volume_up_rounded : Icons.volume_off_rounded, size: size),
+    );
   }
 
   Future<void> _toggleVoice() async {
@@ -693,6 +748,7 @@ class _RemotePageState extends State<RemotePage> {
                   child: Text(status, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: Colors.white.withValues(alpha: 0.75))),
                 ),
               ),
+            if (_hasDeviceAudio) _soundButton(size: 20),
             if (_audioSender != null) _talkButton(size: 20),
             if (widget.camera && _cameras.length > 1) _cameraButton(),
             if (_control && mobile) btn(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded, 'Keyboard', () => setState(() => _showKeyboard = !_showKeyboard), on: _showKeyboard),
@@ -790,6 +846,7 @@ class _RemotePageState extends State<RemotePage> {
             _specialKeys(),
           ],
           if (widget.camera && _cameras.length > 1) _cameraButton(),
+          if (_hasDeviceAudio) _soundButton(),
           if (_audioSender != null) _talkButton(),
           IconButton(
             tooltip: 'Full screen (F11)',
@@ -902,23 +959,11 @@ class _RemotePageState extends State<RemotePage> {
     );
   }
 
-  bool get _android => isMobileDevice(Live.I.devices[widget.deviceId] ?? {});
-
   Widget _specialKeys() => PopupMenuButton<String>(
         tooltip: 'Special keys',
         icon: const Icon(Icons.keyboard_command_key_rounded),
         onSelected: (k) => _send({'t': 'special', 'k': k}),
-        itemBuilder: (_) => _android
-            ? const [
-                PopupMenuItem(value: 'back', child: Text('Back')),
-                PopupMenuItem(value: 'home', child: Text('Home')),
-                PopupMenuItem(value: 'recents', child: Text('Recent apps')),
-                PopupMenuItem(value: 'notifications', child: Text('Notifications')),
-                PopupMenuItem(value: 'quick_settings', child: Text('Quick settings')),
-                PopupMenuItem(value: 'power', child: Text('Power menu')),
-                PopupMenuItem(value: 'lock', child: Text('Lock screen')),
-              ]
-            : const [
+        itemBuilder: (_) => const [
           PopupMenuItem(value: 'win', child: Text('Windows key')),
           PopupMenuItem(value: 'alt_tab', child: Text('Alt + Tab')),
           PopupMenuItem(value: 'task_manager', child: Text('Task Manager (Ctrl+Shift+Esc)')),
@@ -933,7 +978,7 @@ class _RemotePageState extends State<RemotePage> {
   Widget _keyboardField() => TextField(
         controller: _textCtl,
         autofocus: true,
-        decoration: InputDecoration(hintText: _android ? 'Type here to send text to the device' : 'Type here to send text to the PC'),
+        decoration: InputDecoration(hintText: 'Type here to send text to the PC'),
         onChanged: _onTextChanged,
         onSubmitted: (_) {
           _send({'t': 'special', 'k': 'enter'});
@@ -979,9 +1024,11 @@ class _RemotePageState extends State<RemotePage> {
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
             decoration: BoxDecoration(color: const Color(0xFF171D2D), borderRadius: BorderRadius.circular(28), border: Border.all(color: const Color(0xFF2A3350))),
             child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+              if (_hasDeviceAudio)
+                btn(_hearSound ? Icons.volume_up_rounded : Icons.volume_off_rounded, _hearSound ? 'Mute device sound' : 'Hear device sound', _toggleSound, on: _hearSound),
               if (_audioSender != null)
                 btn(_talking ? Icons.mic_rounded : Icons.mic_none_rounded, _talking ? 'End voice call (${_voiceLabel.toLowerCase()})' : 'Start a voice call with the PC user', _toggleVoice, on: _talking),
-              btn(Icons.ads_click_rounded, _android ? 'Next tap is Back' : 'Next tap is a right-click', () => setState(() => _rightClickNext = !_rightClickNext), on: _rightClickNext),
+              btn(Icons.ads_click_rounded, 'Next tap is a right-click', () => setState(() => _rightClickNext = !_rightClickNext), on: _rightClickNext),
               btn(_showKeyboard ? Icons.keyboard_hide_rounded : Icons.keyboard_rounded, 'Keyboard', () => setState(() => _showKeyboard = !_showKeyboard), on: _showKeyboard),
               btn(Icons.backspace_outlined, 'Backspace', () => _send({'t': 'special', 'k': 'backspace'})),
               btn(Icons.keyboard_return_rounded, 'Enter', () => _send({'t': 'special', 'k': 'enter'})),

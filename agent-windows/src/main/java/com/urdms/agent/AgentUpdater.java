@@ -24,6 +24,17 @@ import java.util.HexFormat;
 public final class AgentUpdater {
     private AgentUpdater() {}
 
+    /** Receives progress reports ({stage, percent, message}); set by ServerConnection to relay them to the console. */
+    public static volatile java.util.function.Consumer<java.util.Map<String, Object>> progressSink;
+
+    private static void report(String stage, int percent, String message) {
+        var s = progressSink;
+        if (s == null) return;
+        try {
+            s.accept(java.util.Map.of("type", "update_progress", "stage", stage, "percent", percent, "message", message));
+        } catch (Exception ignored) { }
+    }
+
     /** The jar this JVM is running from, or null when running from classes (dev). */
     public static Path selfJar() {
         try {
@@ -65,19 +76,55 @@ public final class AgentUpdater {
             throw new IllegalArgumentException("Update needs the sha256 of the new build.");
         }
 
+        if (!Files.isWritable(jar.getParent())) {
+            if (WatchdogService.triggerSelfUpdate()) {
+                return "Update delegated to URDMS Watchdog (SYSTEM); restarting into the new build.";
+            }
+            if (Elevation.taskExists() && Elevation.trigger()) {
+                return "Update requested; URDMS Elevated will check for updates.";
+            }
+            throw new IOException("The agent folder " + jar.getParent() + " is not writable by this user, so it cannot update itself.");
+        }
         Path next = jar.resolveSibling(jar.getFileName() + ".new");
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
-        HttpResponse<Path> res = http.send(
-                HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMinutes(10)).GET().build(),
-                HttpResponse.BodyHandlers.ofFile(next));
-        if (res.statusCode() != 200) {
+        report("downloading", 0, "Downloading the new build");
+        try {
+            HttpResponse<InputStream> res = http.send(
+                    HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofMinutes(10)).GET().build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            if (res.statusCode() != 200) {
+                res.body().close();
+                throw new IOException("Download failed with HTTP " + res.statusCode());
+            }
+            long total = res.headers().firstValueAsLong("Content-Length").orElse(-1);
+            long got = 0;
+            int last = -1;
+            long lastAt = 0;
+            try (InputStream in = res.body(); var out = Files.newOutputStream(next)) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) {
+                    out.write(buf, 0, n);
+                    got += n;
+                    int pct = total > 0 ? (int) Math.min(99, got * 100 / total) : 0;
+                    long now = System.currentTimeMillis();
+                    if (pct != last && now - lastAt >= 400) {
+                        last = pct;
+                        lastAt = now;
+                        report("downloading", pct, "Downloading the new build");
+                    }
+                }
+            }
+        } catch (Exception e) {
             Files.deleteIfExists(next);
-            throw new IOException("Download failed with HTTP " + res.statusCode());
+            report("failed", 0, "Download failed: " + e.getMessage());
+            throw e;
         }
+        report("verifying", 100, "Checking the download");
 
         String got = sha256(Files.newInputStream(next));
         if (!got.equalsIgnoreCase(expectedSha)) {
             Files.deleteIfExists(next);
+            report("failed", 0, "The download did not match its checksum; keeping the current build");
             throw new IOException("Downloaded build does not match the expected checksum; keeping the current agent.");
         }
         if (got.equalsIgnoreCase(selfHash())) {
@@ -85,6 +132,8 @@ public final class AgentUpdater {
             return "Already running this build.";
         }
 
+        report("restarting", 100, "Restarting into the new build");
+        Thread.sleep(600); // let the progress message leave before this JVM exits
         launchSwap(jar, next);
         return "Update verified; restarting into the new build.";
     }
@@ -100,34 +149,48 @@ public final class AgentUpdater {
 
         String cmd = """
                 @echo off
-                rem Written by the URDMS agent to replace itself. Safe to delete.
+                rem (ping is the delay: timeout.exe fails when input is redirected, which made every retry instant.)
+                rem Written by the URDMS agent to replace itself. Safe to delete. Output goes to urdms-update.log next to the jar.
+                echo %date% %time% waiting for PID %1 to exit
                 set N=0
                 :wait
                 tasklist /FI "PID eq %1" /NH | find "%1" >nul || goto swap
                 set /a N+=1
                 if %N% GTR 60 goto giveup
-                timeout /t 1 /nobreak >nul
+                ping -n 2 127.0.0.1 >nul
                 goto wait
                 :swap
+                echo %date% %time% swapping the jar
                 copy /y "%~2" "%~3" >nul
-                move /y "%~4" "%~2" >nul || goto restore
-                goto run
+                set T=0
+                :again
+                move /y "%~4" "%~2" >nul && goto run
+                set /a T+=1
+                echo %date% %time% move failed, attempt %T%
+                if %T% GTR 10 goto restore
+                ping -n 3 127.0.0.1 >nul
+                goto again
                 :restore
+                echo %date% %time% could not replace the jar, restoring the old build
                 copy /y "%~3" "%~2" >nul
                 :run
+                echo %date% %time% starting the agent
                 start "" "%~5" --enable-native-access=ALL-UNNAMED -Djdk.net.unixdomain.tmpdir="%~6" -jar "%~2"
                 del "%~3" >nul 2>&1
                 goto done
                 :giveup
                 del "%~4" >nul 2>&1
                 :done
-                del "%~f0" >nul 2>&1
+                (goto) 2>nul & del "%~f0"
                 """;
         Files.writeString(script, cmd, StandardCharsets.UTF_8);
 
-        new ProcessBuilder("cmd.exe", "/c", "start", "", "/min", script.toString(),
+        Path log = jar.resolveSibling("urdms-update.log");
+        new ProcessBuilder("cmd.exe", "/c", script.toString(),
                 String.valueOf(pid), jar.toString(), backup.toString(), next.toString(), java, tmp)
                 .directory(jar.getParent().toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()))
                 .start();
 
         // Give the helper a moment to start watching before this JVM goes away.

@@ -21,7 +21,9 @@ mkdir dist
 copy /y target\urdms-agent.jar dist\urdms-agent.jar >nul
 copy /y perf-probe.cmd dist\perf-probe.cmd >nul
 
-"%JAVA_HOME%\bin\jlink.exe" --no-header-files --no-man-pages --strip-debug --compress=zip-6 ^
+rem zip-0: the runtime is shipped inside an LZMA setup.exe, which compresses uncompressed modules far
+rem better (18 MB vs 31 MB in the download) than modules jlink already zipped.
+"%JAVA_HOME%\bin\jlink.exe" --no-header-files --no-man-pages --strip-debug --compress=zip-0 ^
   --add-modules java.base,java.desktop,java.logging,java.management,java.naming,java.net.http,java.sql,java.scripting,java.instrument,jdk.unsupported,jdk.crypto.ec,jdk.crypto.cryptoki,jdk.zipfs ^
   --output dist\jre || exit /b 1
 

@@ -1,48 +1,19 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Server + WebRTC connections -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <!-- JARVIS push-to-talk -->
+    <!-- Voice calls with the person at a remote PC during a remote-control session -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
-    <!-- Device mode: this phone as a managed device (com.urdms.agent) -->
+    <!-- QR scanning to pair with another device for file sharing -->
     <uses-permission android:name="android.permission.CAMERA"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
-    <!-- Device mode voice calls: only while the person at the phone has tapped "Allow mic" -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
-    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
-    <!-- Remote file manager (optional full external storage access granted by device user) -->
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29"/>
-    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage"/>
-    <!-- Device mode monitoring: app usage events, only after the user grants Usage Access in Settings -->
-    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
-        tools:ignore="ProtectedPermissions"/>
-    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
-        tools:ignore="QueryAllPackagesPermission"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <!-- usesCleartextTraffic: the lab server is normally plain http:// on the LAN -->
     <application
         android:label="URDMS"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true">
-        <!-- Android Enterprise managed configurations schema (MDM / EMM can set the monitoring policy) -->
-        <meta-data
-            android:name="android.content.APP_RESTRICTIONS"
-            android:resource="@xml/app_restrictions"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -60,110 +31,22 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
-            <!-- urdms://pair links are handed to Dart over the "urdms/agent" channel, not Flutter's router. -->
-            <meta-data android:name="flutter_deeplinking_enabled" android:value="false" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
-            <!-- Console "Add mobile device" QR code: urdms://pair?server=https://host&code=123456 (prefills Device mode). -->
+            <!-- Files shared into URDMS from any other app (Android share sheet) -->
             <intent-filter>
-                <action android:name="android.intent.action.VIEW"/>
+                <action android:name="android.intent.action.SEND"/>
                 <category android:name="android.intent.category.DEFAULT"/>
-                <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="urdms" android:host="pair"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
             </intent-filter>
         </activity>
-
-        <!-- Device mode: Android's own screen-capture consent dialog. -->
-        <activity
-            android:name="com.urdms.agent.ProjectionActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:taskAffinity="com.urdms.agent.consent"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <!-- Device mode: voice-call consent (Allow mic / Keep my mic off) and the mic permission request. -->
-        <activity
-            android:name="com.urdms.agent.VoiceActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:taskAffinity="com.urdms.agent.consent"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <!-- Device mode: camera stream consent and CAMERA permission request. -->
-        <activity
-            android:name="com.urdms.agent.CameraActivity"
-            android:excludeFromRecents="true"
-            android:exported="false"
-            android:taskAffinity="com.urdms.agent.consent"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <!-- Device mode: restart the agent after a reboot or an app update, if paired. -->
-        <receiver android:name="com.urdms.agent.BootReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED"/>
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED"/>
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
-            </intent-filter>
-        </receiver>
-
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths"/>
-        </provider>
-
-        <service
-            android:name="com.urdms.agent.AgentService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse|mediaProjection|microphone|camera">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the device connected to the organization's device-management server" />
-        </service>
-
-        <!-- Device mode: Doze-friendly periodic telemetry sync (JobScheduler, no notification). -->
-        <service
-            android:name="com.urdms.agent.TelemetrySyncJobService"
-            android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE"/>
-
-        <!-- Device mode, optional: Android Enterprise Device Admin / Device Owner (remote lock, security posture). -->
-        <receiver
-            android:name="com.urdms.agent.EnterpriseAdminReceiver"
-            android:exported="true"
-            android:label="@string/admin_label"
-            android:description="@string/admin_description"
-            android:permission="android.permission.BIND_DEVICE_ADMIN">
-            <meta-data
-                android:name="android.app.device_admin"
-                android:resource="@xml/device_admin"/>
-            <intent-filter>
-                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED"/>
-                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE"/>
-                <action android:name="android.app.action.SECURITY_LOGS_AVAILABLE"/>
-                <action android:name="android.app.action.NETWORK_LOGS_AVAILABLE"/>
-            </intent-filter>
-        </receiver>
-
-        <!-- Device mode, optional: remote touch control. The user must switch it on in Accessibility settings. -->
-        <service
-            android:name="com.urdms.agent.ControlService"
-            android:exported="false"
-            android:label="@string/control_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService"/>
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_config"/>
-        </service>
 
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
@@ -180,10 +63,6 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
-        </intent>
-        <!-- flutter_tts: find the text-to-speech engine for spoken JARVIS replies -->
-        <intent>
-            <action android:name="android.intent.action.TTS_SERVICE"/>
         </intent>
     </queries>
 </manifest>

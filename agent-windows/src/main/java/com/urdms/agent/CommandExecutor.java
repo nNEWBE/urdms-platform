@@ -30,7 +30,10 @@ public final class CommandExecutor {
 
     private final AgentConfig cfg;
 
-    public CommandExecutor(AgentConfig cfg) { this.cfg = cfg; }
+    public CommandExecutor(AgentConfig cfg) {
+        this.cfg = cfg;
+        Thread.ofPlatform().daemon().name("exam-resume").start(() -> ExamMode.resume(cfg));
+    }
 
     private final ExecutorService worker = Executors.newFixedThreadPool(2, r -> {
         Thread t = new Thread(r, "command-worker");
@@ -43,6 +46,7 @@ public final class CommandExecutor {
         worker.submit(() -> {
             try {
                 Object out = run(action, args);
+                if (out == Elevation.DEFERRED) return; // the SYSTEM runner reports this result to the server itself
                 done.accept(true, out);
             } catch (Exception e) {
                 Log.error("Command " + action + " failed", e);
@@ -69,14 +73,19 @@ public final class CommandExecutor {
                     "/c", "Shutdown requested by the lab administrator.");
             case "logoff" -> exec(30, "shutdown", "/l");
             case "cancel_shutdown" -> exec(30, "shutdown", "/a");
-            case "list_apps" -> InstalledApps.summary();
+            case "list_apps" -> {
+                List<Map<String, Object>> apps = InstalledApps.summary();
+                AppIcons.syncAsync(cfg);
+                yield apps;
+            }
+            case "install_app", "install_package", "uninstall_app", "batch_uninstall", "exam_system_apply", "exam_system_restore" ->
+                    Elevation.runElevated(cfg, action, a);
+            case "winget_search" -> SoftwareOps.wingetSearch(a.path("query").asText());
+            case "exam_start", "exam_stop", "exam_status", "exam_notice" -> ExamMode.command(cfg, action, a);
             case "list_processes" -> SystemInfo.processes(a.path("limit").asInt(80));
             case "kill_process" -> kill(a);
-            case "install_app" -> install(a.path("wingetId").asText(), a.path("name").asText());
-            case "uninstall_app" -> uninstall(a.path("appKey").asText());
-            case "batch_uninstall" -> batchUninstall(a.path("appKeys"));
-            case "launch_app" -> launch(a.path("path").asText());
-            case "list_files" -> FileManager.listFiles(a.path("path").asText(""));
+            case "launch_app" -> SoftwareOps.launch(a.path("appKey").asText(""), a.path("path").asText(""));
+            case "list_files" -> FileManager.listFiles(a);
             case "mkdir" -> FileManager.mkdir(a.path("path").asText());
             case "delete_file" -> FileManager.delete(a.path("path").asText());
             case "pull_file" -> FileManager.pullFile(cfg, a.path("transferId").asText(), a.path("path").asText());
@@ -121,72 +130,6 @@ public final class CommandExecutor {
             if (p.destroyForcibly()) killed++;
         }
         return "Terminated " + killed + " process(es)";
-    }
-
-    private static String install(String wingetId, String name) throws Exception {
-        if (!WINGET_ID.matcher(wingetId).matches()) throw new IllegalArgumentException("Invalid winget id");
-        String out = exec(1800, "winget", "install", "--id", wingetId, "--exact", "--silent",
-                "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity");
-        return "Installed " + name + " (" + wingetId + ")\n" + tail(out);
-    }
-
-    private static String uninstall(String appKey) throws Exception {
-        InstalledApps.App app = InstalledApps.byKey(appKey)
-                .orElseThrow(() -> new IllegalArgumentException("App not found on this PC (refresh the app list)"));
-        String cmd;
-        if (app.quietUninstallString() != null) {
-            cmd = app.quietUninstallString();
-        } else if (InstalledApps.isMsi(app.uninstallString())) {
-            Matcher m = Pattern.compile("\\{[0-9A-Fa-f-]{36}\\}").matcher(app.uninstallString());
-            if (!m.find()) throw new IllegalStateException("Cannot find MSI product code");
-            cmd = "msiexec.exe /x " + m.group() + " /qn /norestart";
-        } else {
-            // No silent option registered; the vendor's uninstaller may show a window on the PC.
-            cmd = app.uninstallString();
-        }
-        // The command line comes from this PC's own registry (written by the installer), never from the network.
-        String out = exec(1800, "cmd.exe", "/c", cmd);
-        return "Uninstall finished for " + app.name() + "\n" + tail(out);
-    }
-
-    private static Map<String, Object> batchUninstall(JsonNode keys) {
-        if (keys == null || !keys.isArray() || keys.isEmpty()) {
-            throw new IllegalArgumentException("appKeys list is required");
-        }
-        List<Map<String, Object>> results = new ArrayList<>();
-        int okCount = 0;
-        int failCount = 0;
-        for (JsonNode k : keys) {
-            String appKey = k.asText("").trim();
-            if (appKey.isEmpty()) continue;
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("appKey", appKey);
-            try {
-                item.put("output", uninstall(appKey));
-                item.put("ok", true);
-                okCount++;
-            } catch (Exception e) {
-                item.put("ok", false);
-                item.put("output", e.getMessage() == null ? e.toString() : e.getMessage());
-                failCount++;
-            }
-            results.add(item);
-        }
-        Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("total", results.size());
-        summary.put("succeeded", okCount);
-        summary.put("failed", failCount);
-        summary.put("results", results);
-        return summary;
-    }
-
-    private static String launch(String path) throws Exception {
-        Path p = Path.of(path);
-        if (!Files.isRegularFile(p)) throw new IllegalArgumentException("File not found: " + path);
-        String lower = path.toLowerCase(Locale.ROOT);
-        if (!lower.endsWith(".exe") && !lower.endsWith(".lnk")) throw new IllegalArgumentException("Only .exe or .lnk allowed");
-        new ProcessBuilder("cmd.exe", "/c", "start", "", path).start();
-        return "Launched " + p.getFileName();
     }
 
     /** Runs a process with a timeout; throws if the exit code is non-zero. */

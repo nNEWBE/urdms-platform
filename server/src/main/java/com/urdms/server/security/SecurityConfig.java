@@ -30,7 +30,12 @@ public class SecurityConfig {
             .exceptionHandling(e -> e.authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
             .authorizeHttpRequests(a -> a
                 .requestMatchers("/api/auth/login", "/api/health", "/api/agents/**").permitAll()
-                .requestMatchers("/api/**").authenticated()
+                // A client (USER) may only reach their own account and their own PCs; every other endpoint is staff-only.
+                // The device endpoints below filter by ownership inside the controller.
+                .requestMatchers("/api/me", "/api/me/**", "/api/ice", "/api/devices", "/api/devices/*", "/api/devices/*/thumbnail",
+                        "/api/share/config", "/api/share/relay/**", "/api/share/log", "/api/class/**")
+                    .authenticated()
+                .requestMatchers("/api/**").hasRole("VIEWER")
                 // WebSockets authenticate with a token in the handshake (see ws package); static files are public.
                 .anyRequest().permitAll())
             .addFilterBefore(jwtFilter, UsernamePasswordAuthenticationFilter.class);

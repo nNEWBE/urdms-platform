@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
-import '../core/live.dart';
 import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -79,7 +78,7 @@ class _CrudPageState extends State<_CrudPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      floatingActionButton: widget.canEdit ? _fab(context, Icons.add_rounded, 'Add', _add) : null,
+      floatingActionButton: widget.canEdit ? fabFor(context, Icons.add_rounded, 'Add', _add) : null,
       body: FutureBuilder(
         future: _f,
         builder: (_, s) {
@@ -134,41 +133,20 @@ class _CatalogPageState extends State<CatalogPage> {
   }
 
   Future<void> _add() async {
-    String platform = 'windows';
     final nameCtl = TextEditingController();
     final wingetCtl = TextEditingController();
-    final pkgCtl = TextEditingController();
-    final apkCtl = TextEditingController();
     final catCtl = TextEditingController();
 
     final ok = await showAppDialog<bool>(
       context,
       title: 'Add to Approved software catalog',
-      body: StatefulBuilder(
-        builder: (c, setInner) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          DropdownButtonFormField<String>(
-            initialValue: platform,
-            decoration: const InputDecoration(labelText: 'Platform'),
-            items: const [
-              DropdownMenuItem(value: 'windows', child: Text('Windows (winget)')),
-              DropdownMenuItem(value: 'android', child: Text('Android (APK / Play Store)')),
-            ],
-            onChanged: (v) => setInner(() => platform = v ?? 'windows'),
-          ),
-          const SizedBox(height: 12),
-          AppField('Display name', controller: nameCtl),
-          const SizedBox(height: 12),
-          if (platform == 'windows')
-            AppField('winget package ID', controller: wingetCtl, mono: true, hint: 'Microsoft.VisualStudioCode')
-          else ...[
-            AppField('Android package name', controller: pkgCtl, mono: true, hint: 'org.mozilla.firefox'),
-            const SizedBox(height: 12),
-            AppField('APK URL (optional — blank opens Play Store)', controller: apkCtl, mono: true, hint: 'https://example.com/app.apk'),
-          ],
-          const SizedBox(height: 12),
-          AppField('Category (IDE, Utility, ...)', controller: catCtl),
-        ]),
-      ),
+      body: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        AppField('Display name', controller: nameCtl),
+        const SizedBox(height: 12),
+        AppField('winget package ID', controller: wingetCtl, mono: true, hint: 'Microsoft.VisualStudioCode'),
+        const SizedBox(height: 12),
+        AppField('Category (IDE, Utility, ...)', controller: catCtl),
+      ]),
       actions: [
         Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c, false))),
         Builder(builder: (c) => AppButton('Add', onPressed: () => Navigator.pop(c, true))),
@@ -178,12 +156,10 @@ class _CatalogPageState extends State<CatalogPage> {
     await guard(
       context,
       () => Api.I.post('/api/catalog', {
-        'platform': platform,
+        'platform': 'windows',
         'name': nameCtl.text.trim(),
         'category': catCtl.text.trim(),
-        if (platform == 'windows') 'wingetId': wingetCtl.text.trim(),
-        if (platform == 'android') 'packageName': pkgCtl.text.trim(),
-        if (platform == 'android' && apkCtl.text.trim().isNotEmpty) 'apkUrl': apkCtl.text.trim(),
+        'wingetId': wingetCtl.text.trim(),
       }),
       success: 'Added',
     );
@@ -200,7 +176,7 @@ class _CatalogPageState extends State<CatalogPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      floatingActionButton: Api.I.isAdmin ? _fab(context, Icons.add_rounded, 'Add', _add) : null,
+      floatingActionButton: Api.I.isAdmin ? fabFor(context, Icons.add_rounded, 'Add', _add) : null,
       body: FutureBuilder(
         future: _f,
         builder: (_, s) {
@@ -210,7 +186,7 @@ class _CatalogPageState extends State<CatalogPage> {
           return ListView(padding: pagePadding(context), children: [
             const PageHeader(
               'Approved software catalog',
-              subtitle: 'Only these approved packages can be installed remotely on Windows (winget) or Android (APK / Play Store).',
+              subtitle: 'Only these approved packages can be installed remotely on Windows PCs (winget).',
             ),
             if (l.isEmpty) const EmptyState(Icons.inbox_rounded, 'Nothing here yet.'),
             if (l.isNotEmpty)
@@ -219,9 +195,7 @@ class _CatalogPageState extends State<CatalogPage> {
                   AppRow(
                     leading: IconTile(_catalogIcon(l[n]), size: 36),
                     title: l[n]['name'],
-                    subtitle: '${(l[n]['platform'] ?? 'windows').toString().toUpperCase()} · ${l[n]['category'] ?? 'Software'} · '
-                        '${l[n]['platform'] == 'android' ? (l[n]['packageName'] ?? '') : (l[n]['wingetId'] ?? '')}'
-                        '${l[n]['apkUrl'] != null ? ' (APK)' : ''}',
+                    subtitle: '${l[n]['category'] ?? 'Software'} · ${l[n]['wingetId'] ?? ''}',
                     trailing: Api.I.isAdmin
                         ? IconButton(tooltip: 'Remove', icon: Icon(Icons.delete_outline_rounded, color: context.cs.onSurfaceVariant), onPressed: () => _delete(l[n]))
                         : null,
@@ -249,113 +223,6 @@ class BlocklistPage extends StatelessWidget {
         fields: const [('pattern', 'Pattern (e.g. candycrush)'), ('label', 'Label (e.g. Candy Crush)')],
         canEdit: Api.I.isAdmin,
       );
-}
-
-class UsersPage extends StatefulWidget {
-  const UsersPage({super.key});
-
-  @override
-  State<UsersPage> createState() => _UsersPageState();
-}
-
-class _UsersPageState extends State<UsersPage> {
-  late Future<dynamic> _f = Api.I.get('/api/users');
-
-  @override
-  void initState() {
-    super.initState();
-    claimShellAction(this, ShellAction(Icons.person_add_alt_1_rounded, 'Add user', _add));
-  }
-
-  @override
-  void dispose() {
-    releaseShellAction(this);
-    super.dispose();
-  }
-
-  Future<void> _add() async {
-    final u = TextEditingController(), p = TextEditingController();
-    String role = 'OPERATOR';
-    final ok = await showAppDialog<bool>(
-      context,
-      title: 'Add user',
-      description: 'They sign in with these details and can change the password later.',
-      body: StatefulBuilder(
-        builder: (c, set) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          AppField('Username', controller: u, hint: 'At least 3 characters'),
-          const SizedBox(height: 12),
-          AppField('Password', controller: p, obscure: true, hint: 'At least 8 characters'),
-          const SizedBox(height: 12),
-          Text('Role', style: c.tt.labelMedium),
-          const SizedBox(height: 6),
-          DropdownButtonFormField<String>(
-            initialValue: role,
-            isExpanded: true,
-            items: const [
-              DropdownMenuItem(value: 'ADMIN', child: Text('Admin: everything')),
-              DropdownMenuItem(value: 'OPERATOR', child: Text('Operator: view, control, lock, message')),
-              DropdownMenuItem(value: 'VIEWER', child: Text('Viewer: watch only')),
-            ],
-            onChanged: (v) => set(() => role = v!),
-          ),
-        ]),
-      ),
-      actions: [
-        Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c, false))),
-        Builder(builder: (c) => AppButton('Create user', onPressed: () => Navigator.pop(c, true))),
-      ],
-    );
-    if (ok != true || !mounted) return;
-    await guard(context, () => Api.I.post('/api/users', {'username': u.text.trim(), 'password': p.text, 'role': role}), success: 'User created');
-    setState(() => _f = Api.I.get('/api/users'));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      floatingActionButton: _fab(context, Icons.person_add_alt_1_rounded, 'Add user', _add),
-      body: FutureBuilder(
-        future: _f,
-        builder: (_, s) {
-          if (s.hasError) return EmptyState(Icons.error_outline, '${s.error}');
-          if (!s.hasData) return const Center(child: CircularProgressIndicator());
-          return ListView(padding: pagePadding(context), children: [
-            const PageHeader('Users & roles', subtitle: 'Admins manage everything, operators control devices, viewers watch.'),
-            RowGroup(children: [
-              for (final u in s.data as List)
-                AppRow(
-                  leading: Container(
-                    width: 36,
-                    height: 36,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(color: context.cs.surfaceContainer, borderRadius: BorderRadius.circular(Radii.md), border: Border.all(color: context.line)),
-                    child: Text(u['username'].toString().characters.first.toUpperCase(), style: context.tt.titleSmall),
-                  ),
-                  title: u['username'],
-                  subtitle: 'Created ${fmtTime(u['createdAt'])}',
-                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                    AppBadge('${u['role']}'[0] + '${u['role']}'.substring(1).toLowerCase(), tone: u['role'] == 'ADMIN' ? BadgeTone.accent : BadgeTone.neutral),
-                    if (u['username'] == Api.I.username)
-                      const Padding(padding: EdgeInsets.only(left: 8), child: AppBadge('You'))
-                    else
-                      IconButton(
-                        tooltip: 'Delete user',
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () async {
-                          if (!await confirm(context, 'Delete user', 'Delete ${u['username']}?', danger: true)) return;
-                          if (!context.mounted) return;
-                          await guard(context, () => Api.I.delete('/api/users/${u['id']}'));
-                          setState(() => _f = Api.I.get('/api/users'));
-                        },
-                      ),
-                  ]),
-                ),
-            ]),
-          ]);
-        },
-      ),
-    );
-  }
 }
 
 class AuditPage extends StatefulWidget {
@@ -425,113 +292,6 @@ class _AuditPageState extends State<AuditPage> {
   }
 }
 
-class ReportsPage extends StatefulWidget {
-  const ReportsPage({super.key});
-
-  @override
-  State<ReportsPage> createState() => _ReportsPageState();
-}
-
-class _ReportsPageState extends State<ReportsPage> {
-  late Future<dynamic> _f = Api.I.get('/api/reports/summary');
-
-  @override
-  Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () async {
-        setState(() => _f = Api.I.get('/api/reports/summary'));
-        await _f;
-      },
-      child: FutureBuilder(
-        future: _f,
-        builder: (_, s) {
-          if (s.hasError) return ListView(children: [EmptyState(Icons.error_outline, '${s.error}')]);
-          if (!s.hasData) return const Center(child: CircularProgressIndicator());
-          final r = s.data as Map;
-          final apps = Map<String, dynamic>.from(r['foregroundApps'] ?? {});
-          final sortedApps = apps.entries.toList()..sort((a, b) => (b.value as num).compareTo(a.value as num));
-          final req = Map<String, dynamic>.from(r['requestsByStatus'] ?? {});
-          final maxApp = sortedApps.isEmpty ? 1 : (sortedApps.first.value as num).toDouble();
-          final pal = context.pal;
-          return ListView(padding: pagePadding(context), children: [
-            const PageHeader('Reports', subtitle: 'A snapshot of your fleet.'),
-            LayoutBuilder(builder: (context, c) {
-              final cols = c.maxWidth > 1000 ? 4 : 2;
-              final w = (c.maxWidth - (cols - 1) * 12) / cols;
-              final cards = [
-                StatCard(label: 'Registered devices', value: '${r['devices']}', icon: Icons.computer_rounded),
-                StatCard(label: 'Online now', value: '${r['online']}', icon: Icons.wifi_rounded, color: pal.success),
-                StatCard(label: 'Active alerts', value: '${r['alerts']}', icon: Icons.warning_amber_rounded, color: pal.danger),
-                StatCard(label: 'Commands issued', value: '${r['commands']}', icon: Icons.terminal_rounded, color: pal.accent),
-              ];
-              return Wrap(spacing: 12, runSpacing: 12, children: [
-                for (var i = 0; i < cards.length; i++) SizedBox(width: w, child: FadeSlideIn(delay: FadeSlideIn.stagger(i, stepMs: 60), child: cards[i])),
-              ]);
-            }),
-            const SizedBox(height: 24),
-            AppCard(
-              title: 'Apps in use right now',
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                if (sortedApps.isEmpty) Text('No online devices.', style: context.tt.bodySmall),
-                for (final e in sortedApps)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Row(children: [
-                      SizedBox(width: 150, child: Text(e.key, overflow: TextOverflow.ellipsis, style: context.mono(size: 12.5))),
-                      Expanded(child: _GrowBar(value: (e.value as num).toDouble() / maxApp)),
-                      SizedBox(width: 56, child: Text('${e.value} PC', textAlign: TextAlign.end, style: context.tt.labelMedium)),
-                    ]),
-                  ),
-              ]),
-            ),
-            const SizedBox(height: 12),
-            AppCard(
-              title: 'Software requests by status',
-              child: Wrap(spacing: 16, runSpacing: 10, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                for (final e in req.entries)
-                  Row(mainAxisSize: MainAxisSize.min, children: [
-                    StatusChip(e.key),
-                    const SizedBox(width: 8),
-                    Text('${e.value}', style: context.mono(size: 14, weight: FontWeight.w500)),
-                  ]),
-                if (req.isEmpty) Text('No requests yet.', style: context.tt.bodySmall),
-              ]),
-            ),
-            const SizedBox(height: 16),
-            const SectionTitle('Devices'),
-            RowGroup(children: [
-              for (final d in Live.I.sortedDevices)
-                AppRow(
-                  title: deviceLabel(d),
-                  subtitle: '${d['lab']} - ${d['ip'] ?? '-'} - last seen ${fmtTime(d['lastSeen'])}',
-                  trailing: StatusDot(d['online'] == true),
-                ),
-            ]),
-          ]);
-        },
-      ),
-    );
-  }
-}
-
-/// Horizontal bar that grows to its value on first paint.
-class _GrowBar extends StatelessWidget {
-  final double value;
-  const _GrowBar({required this.value});
-
-  @override
-  Widget build(BuildContext context) => ClipRRect(
-        borderRadius: BorderRadius.circular(4),
-        child: TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0, end: value.clamp(0.0, 1.0)),
-          duration: kSlow,
-          curve: kEase,
-          builder: (_, v, _) => LinearProgressIndicator(value: v, minHeight: 8, color: context.cs.onSurface, backgroundColor: context.cs.outlineVariant),
-        ),
-      );
-}
-
-/// Picks a recognisable icon from the package name / category (no network icon lookups needed).
 IconData _catalogIcon(Map i) {
   final t = '${i['name']} ${i['wingetId'] ?? ''} ${i['packageName'] ?? ''} ${i['category']}'.toLowerCase();
   bool has(List<String> k) => k.any(t.contains);
@@ -552,7 +312,7 @@ IconData _catalogIcon(Map i) {
 
 /// Extended FAB on desktop. On phones (shell bottom bar) there is none: the bar's centre
 /// button takes over this page's action instead (see [claimShellAction]).
-Widget? _fab(BuildContext context, IconData icon, String label, VoidCallback onTap) {
+Widget? fabFor(BuildContext context, IconData icon, String label, VoidCallback onTap) {
   if (MediaQuery.sizeOf(context).width < 900) return null;
   return FloatingActionButton.extended(onPressed: onTap, icon: Icon(icon), label: Text(label));
 }

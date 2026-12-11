@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'core/agent_bridge.dart';
 import 'core/api.dart';
 import 'core/live.dart';
-import 'ui/device_mode_page.dart';
 import 'ui/login_page.dart';
+import 'ui/share/share_boot.dart';
 import 'ui/shell.dart';
 import 'ui/splash.dart';
 import 'ui/theme.dart';
@@ -18,12 +17,8 @@ Future<void> main() async {
   final p = await SharedPreferences.getInstance();
   themeMode.value = (p.getString('theme') ?? 'dark') == 'light' ? ThemeMode.light : ThemeMode.dark;
   await Api.I.load();
+  initShare();
   runApp(const UrdmsApp());
-  // urdms://pair links (console QR code) open Device mode with the server and code filled in.
-  WidgetsBinding.instance.addPostFrameCallback((_) => AgentBridge.listenForLinks((link) {
-        final nav = navigatorKey.currentState;
-        if (nav != null) openDeviceMode(nav, link: link);
-      }));
 }
 
 Future<void> setTheme(ThemeMode m) async {

@@ -52,6 +52,36 @@ final class StreamStats {
         return new Snapshot(report.getTimestamp(), captured, encoded, sent, encodeSec, bytes, w, h, encoder, limit, codec, rtt);
     }
 
+    /**
+     * Whether the connection in use goes through a TURN relay: true / false, or null while no
+     * candidate pair has been selected yet. Reads the transport's selected pair; falls back to a
+     * nominated, succeeded pair for builds that do not report {@code selectedCandidatePairId}.
+     */
+    static Boolean relayed(RTCStatsReport report) {
+        Map<String, RTCStats> all = report.getStats();
+        RTCStats pair = null;
+        for (RTCStats s : all.values()) {
+            if (s.getType() == RTCStatsType.TRANSPORT) {
+                Object id = s.getAttributes().get("selectedCandidatePairId");
+                if (id != null && all.get(String.valueOf(id)) != null) { pair = all.get(String.valueOf(id)); break; }
+            }
+        }
+        if (pair == null) {
+            for (RTCStats s : all.values()) {
+                Map<String, Object> a = s.getAttributes();
+                if (s.getType() == RTCStatsType.CANDIDATE_PAIR && Boolean.TRUE.equals(a.get("nominated"))
+                        && "succeeded".equalsIgnoreCase(String.valueOf(a.get("state")))) { pair = s; break; }
+            }
+        }
+        if (pair == null) return null;
+        return isRelay(all.get(String.valueOf(pair.getAttributes().get("localCandidateId"))))
+                || isRelay(all.get(String.valueOf(pair.getAttributes().get("remoteCandidateId"))));
+    }
+
+    private static boolean isRelay(RTCStats candidate) {
+        return candidate != null && "relay".equalsIgnoreCase(String.valueOf(candidate.getAttributes().get("candidateType")));
+    }
+
     /** One line, and the same values as a map for the viewer's overlay. */
     static Map<String, Object> delta(Snapshot prev, Snapshot now) {
         double sec = Math.max(0.001, (now.timestampUs() - prev.timestampUs()) / 1_000_000.0);

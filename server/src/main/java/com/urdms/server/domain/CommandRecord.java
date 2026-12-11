@@ -9,7 +9,7 @@ public class CommandRecord {
     public String id;
     public Long deviceId;
     public String action;
-    @Column(length = 4000)
+    @Column(length = 16000)
     public String argsJson;
     public String requestedBy;
     /** SENT | OK | FAILED | OFFLINE */

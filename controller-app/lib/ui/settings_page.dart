@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../core/api.dart';
 import '../core/live.dart';
+import '../core/version.dart';
 import '../main.dart';
 import 'kit.dart';
 import 'theme.dart';
@@ -15,8 +16,6 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  final _ai = TextEditingController(text: Api.I.aiUrl);
-
   Future<void> _changePassword() async {
     final oldP = TextEditingController(), newP = TextEditingController(), again = TextEditingController();
     final ok = await showAppDialog<bool>(
@@ -66,23 +65,10 @@ class _SettingsPageState extends State<SettingsPage> {
         AppRow(
           leading: const IconTile(Icons.person_outline),
           title: '${Api.I.username}',
-          subtitle: 'Role: ${Api.I.role}',
+          subtitle: 'Role: ${Api.roleLabel(Api.I.role)}',
           trailing: AppButton('Change password', variant: BtnVariant.outline, compact: true, onPressed: _changePassword),
         ),
       ]),
-      const SizedBox(height: 12),
-      AppCard(
-        title: 'JARVIS AI service',
-        description: 'Address of the ai-service (FastAPI + Gemini). Default: same host as the server, port 8090.',
-        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          Expanded(child: AppField('AI service URL', controller: _ai, mono: true)),
-          const SizedBox(width: 8),
-          AppButton('Save', onPressed: () async {
-            await Api.I.saveUrls(Api.I.baseUrl, _ai.text);
-            if (context.mounted) toast(context, 'Saved');
-          }),
-        ]),
-      ),
       const SizedBox(height: 12),
       AppCard(
         muted: true,
@@ -91,9 +77,9 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('URDMS Console 1.0.0', style: context.tt.titleSmall),
+              Text('URDMS Console $kAppVersion', style: context.tt.titleSmall),
               const SizedBox(height: 2),
-              Text('Remote monitoring, control and software management for Windows and Android devices. Remote sessions are always visible on the managed device.',
+              Text('Remote monitoring, control and software management for Windows PCs. Remote sessions are always visible on the managed device.',
                   style: context.tt.bodySmall),
             ]),
           ),

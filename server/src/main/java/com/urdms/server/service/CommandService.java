@@ -30,7 +30,6 @@ public class CommandService {
             Map.entry("list_processes", Role.OPERATOR),
             Map.entry("kill_process", Role.OPERATOR),
             Map.entry("cancel_shutdown", Role.OPERATOR),
-            Map.entry("sync_telemetry", Role.OPERATOR),
             Map.entry("restart", Role.ADMIN),
             Map.entry("shutdown", Role.ADMIN),
             Map.entry("logoff", Role.ADMIN),
@@ -38,6 +37,14 @@ public class CommandService {
             Map.entry("uninstall_app", Role.ADMIN),
             Map.entry("batch_uninstall", Role.ADMIN),
             Map.entry("launch_app", Role.ADMIN),
+            Map.entry("install_package", Role.ADMIN),
+            Map.entry("winget_search", Role.ADMIN),
+            Map.entry("exam_start", Role.ADMIN),
+            Map.entry("exam_stop", Role.ADMIN),
+            Map.entry("exam_status", Role.OPERATOR),
+            Map.entry("exam_notice", Role.OPERATOR),
+            Map.entry("exam_system_apply", Role.ADMIN),
+            Map.entry("exam_system_restore", Role.ADMIN),
             Map.entry("update_agent", Role.ADMIN),
             Map.entry("list_files", Role.OPERATOR),
             Map.entry("mkdir", Role.OPERATOR),
@@ -50,6 +57,7 @@ public class CommandService {
     private final CommandRecordRepository repo;
     private final DeviceRepository devices;
     private final CatalogItemRepository catalog;
+    private final InstallerPackageRepository packageRepo;
     private final Hub hub;
     private final AuditService audit;
     private final ObjectMapper json;
@@ -57,7 +65,8 @@ public class CommandService {
     private final Map<String, CompletableFuture<CommandRecord>> waiting = new ConcurrentHashMap<>();
 
     public CommandService(CommandRecordRepository repo, DeviceRepository devices, CatalogItemRepository catalog,
-                          Hub hub, AuditService audit, ObjectMapper json, AgentReleaseService releases) {
+                          InstallerPackageRepository packageRepo, Hub hub, AuditService audit, ObjectMapper json, AgentReleaseService releases) {
+        this.packageRepo = packageRepo;
         this.repo = repo; this.devices = devices; this.catalog = catalog;
         this.hub = hub; this.audit = audit; this.json = json; this.releases = releases;
         hub.onCommandResult(this::complete);
@@ -76,6 +85,8 @@ public class CommandService {
         r.deviceId = deviceId;
         r.action = action;
         r.requestedBy = user.username();
+        // Administrator actions are run by the PC's SYSTEM-level runner; it finds the job by this id.
+        if (SoftwareService.ELEVATED_ACTIONS.contains(action)) a.put("jobId", r.id);
         try { r.argsJson = json.writeValueAsString(a); } catch (Exception e) { r.argsJson = "{}"; }
 
         boolean sent = hub.sendToAgent(deviceId, Map.of("type", "command", "commandId", r.id, "action", action, "args", a));
@@ -88,7 +99,6 @@ public class CommandService {
     }
 
     private void validate(String action, Map<String, Object> a, Device d) {
-        String devicePlat = d.platform == null || d.platform.isBlank() ? "windows" : d.platform.toLowerCase(Locale.ROOT);
         switch (action) {
             case "message" -> {
                 String t = String.valueOf(a.getOrDefault("text", "")).trim();
@@ -97,28 +107,45 @@ public class CommandService {
             }
             case "install_app" -> {
                 Object cid = a.get("catalogId");
-                CatalogItem item = cid == null ? null : catalog.findById(Long.valueOf(String.valueOf(cid))).orElse(null);
-                if (item == null) throw bad("install_app needs a catalogId from the approved catalog");
-                String itemPlat = item.platform == null || item.platform.isBlank() ? "windows" : item.platform.toLowerCase(Locale.ROOT);
-                if (!itemPlat.equals(devicePlat)) {
-                    throw bad("Catalog item is for " + itemPlat + ", not " + devicePlat);
+                String wid;
+                String name;
+                if (cid != null) {
+                    CatalogItem item = catalog.findById(Long.valueOf(String.valueOf(cid))).orElse(null);
+                    if (item == null) throw bad("Unknown catalog item");
+                    wid = item.wingetId;
+                    name = item.name;
+                } else { // any winget package ID (admin-only action)
+                    wid = String.valueOf(a.getOrDefault("wingetId", "")).trim();
+                    name = String.valueOf(a.getOrDefault("name", wid)).trim();
                 }
-                a.put("platform", itemPlat);
-                a.put("name", item.name);
-                if ("android".equals(itemPlat)) {
-                    if (item.packageName == null || !item.packageName.matches("[A-Za-z0-9._]{2,255}")) {
-                        throw bad("Catalog item has an invalid Android packageName");
-                    }
-                    a.put("packageName", item.packageName);
-                    if (item.apkUrl != null && !item.apkUrl.isBlank()) {
-                        a.put("apkUrl", item.apkUrl);
-                    }
-                } else {
-                    if (item.wingetId == null || !WINGET_ID.matcher(item.wingetId).matches()) {
-                        throw bad("Catalog item has an invalid winget id");
-                    }
-                    a.put("wingetId", item.wingetId);
-                }
+                if (wid == null || !WINGET_ID.matcher(wid).matches()) throw bad("Invalid winget package ID");
+                if (name.isBlank() || name.length() > 120) name = wid;
+                String scope = String.valueOf(a.getOrDefault("scope", "machine"));
+                if (!scope.equals("machine") && !scope.equals("user")) throw bad("scope must be machine or user");
+                a.clear();
+                a.put("platform", "windows");
+                a.put("name", name);
+                a.put("wingetId", wid);
+                a.put("scope", scope);
+            }
+            case "install_package" -> {
+                InstallerPackage p = packageRepo.findById(String.valueOf(a.getOrDefault("packageId", ""))).orElse(null);
+                if (p == null) throw bad("Unknown installer package (upload it first)");
+                String args = a.get("silentArgs") == null ? p.silentArgs : String.valueOf(a.get("silentArgs"));
+                if (args != null && (args.length() > 400 || args.matches(".*[&|<>^%\\r\\n].*"))) throw bad("Invalid silent arguments");
+                a.clear();
+                a.put("packageId", p.id);
+                a.put("name", p.name);
+                a.put("filename", p.filename);
+                a.put("sha256", p.sha256);
+                a.put("kind", p.kind);
+                a.put("silentArgs", args == null ? "" : args);
+            }
+            case "winget_search" -> {
+                String q = String.valueOf(a.getOrDefault("query", "")).trim();
+                if (q.isEmpty() || q.length() > 100 || !q.matches("[\\p{L}\\p{N} ._+\\-]+")) throw bad("Enter a search term");
+                a.clear();
+                a.put("query", q);
             }
             case "uninstall_app" -> {
                 // The agent only accepts keys it reported itself via list_apps, so this cannot inject a command.
@@ -145,15 +172,11 @@ public class CommandService {
                 if (name != null && !String.valueOf(name).matches("[A-Za-z0-9 ._-]{1,128}")) throw bad("invalid process name");
             }
             case "launch_app" -> {
-                if ("android".equals(devicePlat)) {
-                    String pkg = String.valueOf(a.getOrDefault("packageName", a.getOrDefault("appKey", ""))).trim();
-                    if (!pkg.matches("[A-Za-z0-9._]{2,255}")) throw bad("launch_app.packageName is invalid");
-                    a.put("packageName", pkg);
-                } else {
-                    String p = String.valueOf(a.getOrDefault("path", ""));
-                    if (p.isBlank() || p.length() > 400 || !p.toLowerCase(Locale.ROOT).matches(".*\\.(exe|lnk)$"))
-                        throw bad("launch_app.path must be an .exe or .lnk path");
-                }
+                String p = String.valueOf(a.getOrDefault("path", ""));
+                String key = String.valueOf(a.getOrDefault("appKey", ""));
+                if (key.isBlank() && (p.isBlank() || p.length() > 400 || !p.toLowerCase(Locale.ROOT).matches(".*\\.(exe|lnk)$")))
+                    throw bad("launch_app needs an appKey from list_apps or an .exe/.lnk path");
+                if (key.length() > 512) throw bad("appKey too long");
             }
             case "update_agent" -> {
                 // The checksum the agent verifies against comes from the published release, never from
@@ -172,6 +195,13 @@ public class CommandService {
                 String p = String.valueOf(a.getOrDefault("path", "")).trim();
                 if (p.length() > 1024) throw bad("list_files.path too long");
                 a.put("path", p);
+                String sort = String.valueOf(a.getOrDefault("sort", "name"));
+                if (!Set.of("name", "size", "date", "type").contains(sort)) throw bad("sort must be name, size, date or type");
+                a.put("sort", sort);
+                a.put("desc", Boolean.parseBoolean(String.valueOf(a.getOrDefault("desc", false))));
+                a.put("offset", Math.max(0, Integer.parseInt(String.valueOf(a.getOrDefault("offset", 0)))));
+                a.put("limit", Math.max(1, Math.min(5000, Integer.parseInt(String.valueOf(a.getOrDefault("limit", 2000))))));
+                a.put("showHidden", Boolean.parseBoolean(String.valueOf(a.getOrDefault("showHidden", true))));
             }
             case "mkdir", "delete_file" -> {
                 String p = String.valueOf(a.getOrDefault("path", "")).trim();

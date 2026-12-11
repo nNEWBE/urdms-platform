@@ -3,6 +3,10 @@ package com.urdms.server.service;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.scheduling.annotation.Scheduled;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -21,10 +25,40 @@ import java.util.Properties;
  */
 @Service
 public class AgentReleaseService {
+    private static final Logger log = LoggerFactory.getLogger(AgentReleaseService.class);
     private final Path dir;
+    private final Path siteDownloads;
 
-    public AgentReleaseService(@Value("${urdms.release-dir:./data/agent-release}") String dir) {
+    public AgentReleaseService(@Value("${urdms.release-dir:./data/agent-release}") String dir,
+                               @Value("${urdms.web-root:}") String webRoot) {
         this.dir = Path.of(dir);
+        this.siteDownloads = webRoot == null || webRoot.isBlank() ? null : Path.of(webRoot).resolve("downloads");
+    }
+
+    /**
+     * Deploying the website (deploy/publish-site.sh) drops the agent build next to the installer in downloads/.
+     * Pick it up automatically so a deploy is a release: no admin has to open the console and press "Publish".
+     */
+    @Scheduled(fixedDelay = 60_000, initialDelay = 5_000)
+    public void syncFromSite() {
+        if (siteDownloads == null) return;
+        try {
+            Path jar = siteDownloads.resolve("urdms-agent.jar");
+            if (!Files.isRegularFile(jar)) return;
+            byte[] bytes = Files.readAllBytes(jar);
+            String hash = Tokens.sha256Bytes(bytes);
+            if (exists() && hash.equalsIgnoreCase(sha256())) return;
+            String version = "site";
+            Path manifest = siteDownloads.resolve("manifest.json");
+            if (Files.isRegularFile(manifest)) {
+                var n = new com.fasterxml.jackson.databind.ObjectMapper().readTree(Files.readString(manifest));
+                version = n.path("agent").path("version").asText(n.path("version").asText(version));
+            }
+            publish(bytes, version, "deploy");
+            log.info("Agent release {} picked up from the site downloads ({})", version, hash.substring(0, 12));
+        } catch (Exception e) {
+            log.warn("Could not sync the agent release from the site: {}", e.toString());
+        }
     }
 
     public Path jar() { return dir.resolve("urdms-agent.jar"); }

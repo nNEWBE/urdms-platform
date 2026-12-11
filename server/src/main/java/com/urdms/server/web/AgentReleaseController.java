@@ -65,6 +65,21 @@ public class AgentReleaseController {
         return info;
     }
 
+    /** Agent release metadata. Authenticated by device token so SYSTEM updater can verify expected SHA-256. */
+    @GetMapping("/api/agents/release")
+    public Map<String, Object> releaseForAgent(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestParam(value = "token", required = false) String queryToken) {
+        String token = queryToken;
+        if ((token == null || token.isBlank()) && authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            token = authHeader.substring(7).trim();
+        }
+        if (token == null || token.isBlank()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Missing device token");
+        devices.findByTokenHash(Tokens.sha256(token.trim()))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid device token"));
+        return releases.info();
+    }
+
     /** Agent download. Authenticated by device token, not by a login. */
     @GetMapping("/api/agents/release/jar")
     public ResponseEntity<Resource> download(@RequestParam("token") String token) {

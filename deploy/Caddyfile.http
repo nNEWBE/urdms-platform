@@ -1,10 +1,5 @@
 # Plain-HTTP test variant (no domain yet). Replace with Caddyfile for HTTPS.
 :80 {
 	encode zstd gzip
-	handle_path /ai/* {
-		reverse_proxy ai:8090
-	}
-	handle {
-		reverse_proxy server:8080
-	}
+	reverse_proxy server:8080
 }

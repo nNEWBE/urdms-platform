@@ -2,7 +2,7 @@ package com.urdms.server.domain;
 
 import jakarta.persistence.*;
 
-/** Admin-approved software that may be installed remotely (Windows winget or Android APK/Play Store). */
+/** Admin-approved software that may be installed remotely on Windows PCs (winget). */
 @Entity
 public class CatalogItem {
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -11,10 +11,7 @@ public class CatalogItem {
     @Column(unique = true)
     public String wingetId;
     public String category;
-    /** windows | android */
+    /** Always "windows"; kept for older consoles that show it. */
     @Column(length = 20)
     public String platform = "windows";
-    public String packageName;
-    @Column(length = 1000)
-    public String apkUrl;
 }

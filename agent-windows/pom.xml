@@ -87,6 +87,21 @@
                                         <exclude>META-INF/*.RSA</exclude>
                                     </excludes>
                                 </filter>
+                                <!-- The agent only runs on 64-bit Windows: keep JNA's win32-x86-64 native, drop the other 26. -->
+                                <filter>
+                                    <artifact>net.java.dev.jna:jna</artifact>
+                                    <excludes>
+                                        <exclude>com/sun/jna/aix-*/**</exclude>
+                                        <exclude>com/sun/jna/darwin-*/**</exclude>
+                                        <exclude>com/sun/jna/linux-*/**</exclude>
+                                        <exclude>com/sun/jna/sunos-*/**</exclude>
+                                        <exclude>com/sun/jna/freebsd-*/**</exclude>
+                                        <exclude>com/sun/jna/openbsd-*/**</exclude>
+                                        <exclude>com/sun/jna/dragonflybsd-*/**</exclude>
+                                        <exclude>com/sun/jna/win32-x86/**</exclude>
+                                        <exclude>com/sun/jna/win32-aarch64/**</exclude>
+                                    </excludes>
+                                </filter>
                             </filters>
                         </configuration>
                     </execution>

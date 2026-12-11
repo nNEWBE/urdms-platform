@@ -12,7 +12,7 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
-    depends_on: [server, ai]
+    depends_on: [server]
 
   server:
     build:
@@ -22,6 +22,7 @@ services:
     expose: ["8080"]            # reachable only through Caddy
     environment:
       SPRING_PROFILES_ACTIVE: postgres
+      JAVA_OPTS: "-Xms256m -Xmx1280m -XX:+UseSerialGC"   # ~4 MB per WebSocket connection (2 MB message buffer); 384m capped it at ~80 PCs
       URDMS_DB_URL: jdbc:postgresql://postgres:5432/urdms
       URDMS_DB_USER: urdms
       URDMS_DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
@@ -37,19 +38,6 @@ services:
       - ./web:/app/web:ro
     depends_on:
       postgres: { condition: service_healthy }
-
-  # JARVIS (voice + smart answers). Works offline with basic commands; set GEMINI_API_KEY in .env for voice.
-  ai:
-    build:
-      context: ../ai-service
-      dockerfile: ../deploy/ai.Dockerfile
-    restart: unless-stopped
-    expose: ["8090"]            # reachable only through Caddy at /ai
-    environment:
-      URDMS_SERVER: http://server:8080
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash}
-    depends_on: [server]
 
   postgres:
     image: postgres:17
