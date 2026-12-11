@@ -78,12 +78,22 @@ public final class CommandExecutor {
                 AppIcons.syncAsync(cfg);
                 yield apps;
             }
-            case "install_app", "install_package", "uninstall_app", "batch_uninstall", "exam_system_apply", "exam_system_restore" ->
-                    Elevation.runElevated(cfg, action, a);
+            case "install_app", "install_package", "uninstall_app", "batch_uninstall", "exam_system_apply", "exam_system_restore" -> {
+                // Only whitelist the uninstaller in the user-session gate when the server authorized unlocking it.
+                if (action.equals("uninstall_app") && a.path("unlockAuthorized").asBoolean(false)) {
+                    ProtectedApps.allowKey(a.path("appKey").asText(""));
+                }
+                if (action.equals("batch_uninstall") && a.path("unlockAuthorized").asBoolean(false)) {
+                    a.path("appKeys").forEach(k -> ProtectedApps.allowKey(k.asText("")));
+                }
+                yield Elevation.runElevated(cfg, action, a);
+            }
+            case "update_app" -> AppSelfUpdate.check(cfg, true);
             case "winget_search" -> SoftwareOps.wingetSearch(a.path("query").asText());
             case "exam_start", "exam_stop", "exam_status", "exam_notice" -> ExamMode.command(cfg, action, a);
             case "list_processes" -> SystemInfo.processes(a.path("limit").asInt(80));
             case "kill_process" -> kill(a);
+            case "open_path" -> SoftwareOps.openPath(a.path("path").asText(""));
             case "launch_app" -> SoftwareOps.launch(a.path("appKey").asText(""), a.path("path").asText(""));
             case "list_files" -> FileManager.listFiles(a);
             case "mkdir" -> FileManager.mkdir(a.path("path").asText());

@@ -16,15 +16,32 @@ public final class ElevatedActions {
                 yield SoftwareOps.wingetInstall(id, name, a.path("scope").asText("machine"), a.path("version").asText(""));
             }
             case "install_package" -> SoftwareOps.installPackage(cfg, a);
-            case "uninstall_app" -> SoftwareOps.uninstall(a.path("appKey").asText());
-            case "batch_uninstall" -> batchUninstall(a.path("appKeys"));
+            case "uninstall_app" -> uninstallSingle(a.path("appKey").asText(), a.path("unlockAuthorized").asBoolean(false));
+            case "batch_uninstall" -> batchUninstall(a.path("appKeys"), a.path("unlockAuthorized").asBoolean(false));
             case "exam_system_apply" -> ExamSystem.apply(a);
             case "exam_system_restore" -> ExamSystem.restore();
             default -> throw new IllegalArgumentException("Unsupported elevated action: " + action);
         };
     }
 
-    private static Map<String, Object> batchUninstall(JsonNode keys) {
+    private static Map<String, Object> uninstallSingle(String key, boolean authorized) throws Exception {
+        InstalledApps.App app = InstalledApps.byKey(key).orElse(null);
+        String name = app != null ? app.name() : "";
+        if (AppLockGuard.isKeyOrNameProtected(key, name) && !authorized) {
+            throw new SoftwareOps.OpException("Blocked: " + (name.isEmpty() ? key : name) + " is locked. Enter this PC's uninstall password to remove it.");
+        }
+        AppLockGuard.beforeAuthorizedUninstall(key);
+        boolean removed = false;
+        try {
+            Map<String, Object> out = SoftwareOps.uninstall(key);
+            removed = true;
+            return out;
+        } finally {
+            AppLockGuard.afterUninstallAttempt(key, removed);
+        }
+    }
+
+    private static Map<String, Object> batchUninstall(JsonNode keys, boolean authorized) {
         if (keys == null || !keys.isArray() || keys.isEmpty()) throw new IllegalArgumentException("appKeys list is required");
         List<Map<String, Object>> results = new ArrayList<>();
         int ok = 0, fail = 0;
@@ -34,7 +51,7 @@ public final class ElevatedActions {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("appKey", key);
             try {
-                Map<String, Object> r = SoftwareOps.uninstall(key);
+                Map<String, Object> r = uninstallSingle(key, authorized);
                 item.put("ok", true);
                 item.put("output", r.get("summary"));
                 ok++;

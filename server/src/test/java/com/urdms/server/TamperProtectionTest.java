@@ -112,4 +112,53 @@ class TamperProtectionTest {
         assertTrue(auditRepo.findAll().stream().anyMatch(e -> "UNINSTALL_DENIED".equals(e.action)));
         assertTrue(auditRepo.findAll().stream().anyMatch(e -> "UNINSTALL_PASSWORD_CLEARED".equals(e.action)));
     }
+
+    @Test
+    void protectedAppsLockUnlockAndCommandGuard() throws Exception {
+        String admin = call(HttpMethod.POST, "/api/auth/login", null,
+                Map.of("username", "admin", "password", "admin123"), 200).get("token").asText();
+
+        String devTok1 = Tokens.newDeviceToken();
+        Device pc1 = new Device();
+        pc1.name = "LabA-01"; pc1.hostname = "LabA-01"; pc1.platform = "windows";
+        pc1.lab = "Lab A"; pc1.tokenHash = Tokens.sha256(devTok1);
+        pc1 = devices.save(pc1);
+
+        Device pc2 = new Device();
+        pc2.name = "LabA-02"; pc2.hostname = "LabA-02"; pc2.platform = "windows";
+        pc2.lab = "Lab A"; pc2.tokenHash = Tokens.sha256(Tokens.newDeviceToken());
+        pc2 = devices.save(pc2);
+
+        call(HttpMethod.PUT, "/api/devices/" + pc1.id + "/tamper-protection", admin, Map.of("password", "AppLock#2026"), 200);
+
+        // 1-click lock works without password; protectedApps appears in device view and /api/agents/tamper-config
+        JsonNode locked = call(HttpMethod.PUT, "/api/devices/" + pc1.id + "/protected-apps", admin,
+                Map.of("apps", java.util.List.of(Map.of("key", "HKLM\\VSCode", "name", "Visual Studio Code")), "wholeLab", true), 200);
+        assertEquals(1, locked.path("protectedApps").size());
+        assertEquals("Visual Studio Code", locked.path("protectedApps").get(0).path("name").asText());
+        assertEquals(1, call(HttpMethod.GET, "/api/devices/" + pc2.id, admin, null, 200).path("protectedApps").size());
+
+        JsonNode agentCfg = call(HttpMethod.GET, "/api/agents/tamper-config", devTok1, null, 200);
+        assertEquals(1, agentCfg.path("protectedApps").size());
+        assertEquals("HKLM\\VSCode", agentCfg.path("protectedApps").get(0).path("key").asText());
+
+        // Remote uninstall command on a locked app is rejected without the uninstall password
+        call(HttpMethod.POST, "/api/devices/" + pc1.id + "/commands", admin,
+                Map.of("action", "uninstall_app", "args", Map.of("appKey", "HKLM\\VSCode", "appName", "Visual Studio Code")), 403);
+        call(HttpMethod.POST, "/api/devices/" + pc1.id + "/commands", admin,
+                Map.of("action", "batch_uninstall", "args", Map.of("appKeys", java.util.List.of("HKLM\\VSCode"), "uninstallPassword", "wrong")), 403);
+
+        // Authorized uninstall succeeds (and plaintext password is stripped from stored CommandRecord argsJson)
+        JsonNode cmdRec = call(HttpMethod.POST, "/api/devices/" + pc1.id + "/commands", admin,
+                Map.of("action", "uninstall_app", "args", Map.of("appKey", "HKLM\\VSCode", "uninstallPassword", "AppLock#2026")), 200);
+        assertFalse(cmdRec.path("argsJson").asText("").contains("AppLock#2026"));
+        assertTrue(cmdRec.path("argsJson").asText("").contains("unlockAuthorized"));
+
+        // Unlocking / removing protected apps requires valid uninstall password
+        call(HttpMethod.PUT, "/api/devices/" + pc1.id + "/protected-apps", admin,
+                Map.of("apps", java.util.List.of(), "password", "wrong"), 403);
+        JsonNode unlocked = call(HttpMethod.PUT, "/api/devices/" + pc1.id + "/protected-apps", admin,
+                Map.of("apps", java.util.List.of(), "password", "AppLock#2026"), 200);
+        assertEquals(0, unlocked.path("protectedApps").size());
+    }
 }

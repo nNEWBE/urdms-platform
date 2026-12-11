@@ -35,18 +35,56 @@ public class AgentReleaseController {
     private final AgentReleaseService releases;
     private final DeviceRepository devices;
     private final AuditService audit;
+    private final com.urdms.server.service.AppUpdateWatcher watcher;
+    private final com.urdms.server.service.AgentAutoUpdater autoUpdater;
+    private final com.urdms.server.service.RejectedAgents rejected;
 
-    public AgentReleaseController(AgentReleaseService releases, DeviceRepository devices, AuditService audit) {
+    public AgentReleaseController(AgentReleaseService releases, DeviceRepository devices, AuditService audit,
+                                  com.urdms.server.service.AppUpdateWatcher watcher,
+                                  com.urdms.server.service.AgentAutoUpdater autoUpdater,
+                                  com.urdms.server.service.RejectedAgents rejected) {
         this.releases = releases;
         this.devices = devices;
         this.audit = audit;
+        this.watcher = watcher;
+        this.autoUpdater = autoUpdater;
+        this.rejected = rejected;
     }
 
     /** What the lab PCs should be running. Empty object when nothing has been published. */
     @GetMapping("/api/agent-release")
     @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
     public Map<String, Object> current() {
-        return releases.info();
+        Map<String, Object> out = new java.util.LinkedHashMap<>(releases.info());
+        var m = watcher.manifest();
+        if (m != null) {
+            out.put("appVersion", m.path("version").asText(""));
+            out.put("appBuild", m.path("build").asInt(0));
+            out.put("appPublishedAt", m.path("publishedAt").asText(""));
+            out.put("appNotes", m.path("notes").asText(""));
+        }
+        out.put("pcsBehind", devices.findAll().stream().filter(d -> autoUpdater.appBehind(d)).map(d -> d.id).toList());
+        return out;
+    }
+
+    /**
+     * "Check for updates now": re-reads the published release, forgets every PC's retry timer and tells each online
+     * PC that is behind to update again, instead of waiting for the next automatic sweep.
+     */
+    @PostMapping("/api/agent-release/check")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> check() {
+        releases.syncFromSite();
+        watcher.check();
+        autoUpdater.checkNow();
+        return current();
+    }
+
+    /** PCs that keep connecting with a token the server does not know: they must be paired again. */
+    @GetMapping("/api/agent-release/unrecognised")
+    @PreAuthorize("hasAnyRole('ADMIN','OPERATOR')")
+    public java.util.List<com.urdms.server.service.RejectedAgents.Entry> unrecognised() {
+        return rejected.recent(30);
     }
 
     @PostMapping("/api/agent-release")

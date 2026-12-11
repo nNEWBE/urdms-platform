@@ -27,7 +27,7 @@ public final class AgentUpdater {
     /** Receives progress reports ({stage, percent, message}); set by ServerConnection to relay them to the console. */
     public static volatile java.util.function.Consumer<java.util.Map<String, Object>> progressSink;
 
-    private static void report(String stage, int percent, String message) {
+    static void report(String stage, int percent, String message) {
         var s = progressSink;
         if (s == null) return;
         try {

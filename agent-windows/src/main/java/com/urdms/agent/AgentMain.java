@@ -32,6 +32,12 @@ public final class AgentMain {
             System.out.println("Paired as device " + c.deviceId + ". Config: " + AgentConfig.file());
             if (args.length < 4 || !args[3].equals("--run")) return;
         }
+        if (args.length >= 2 && args[0].equals("--uninstall-protected")) {
+            int rc = AppLockGuard.runInteractiveProtectedUninstall(args[1]);
+            System.exit(rc);
+            return;
+        }
+
         if (args.length >= 1 && args[0].equals("--tamper-status")) {
             boolean prot = TamperGuard.isProtectedEffective(AgentConfig.load());
             System.out.println("protected=" + prot);
@@ -159,6 +165,9 @@ public final class AgentMain {
         if (Autostart.isAdmin()) {
             TamperGuard.backupAgentConfig(cfg);
         }
+        ProtectedApps.init();
+        AppSelfUpdate.warmUp();
+        AppSelfUpdate.start(cfg);
         boolean autoStart = cfg.autoStart;
         Thread.ofPlatform().daemon().name("urdms-autostart").start(() -> Autostart.apply(autoStart));
 

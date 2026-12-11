@@ -37,6 +37,7 @@ public class CommandService {
             Map.entry("uninstall_app", Role.ADMIN),
             Map.entry("batch_uninstall", Role.ADMIN),
             Map.entry("launch_app", Role.ADMIN),
+            Map.entry("open_path", Role.ADMIN),
             Map.entry("install_package", Role.ADMIN),
             Map.entry("winget_search", Role.ADMIN),
             Map.entry("exam_start", Role.ADMIN),
@@ -46,6 +47,7 @@ public class CommandService {
             Map.entry("exam_system_apply", Role.ADMIN),
             Map.entry("exam_system_restore", Role.ADMIN),
             Map.entry("update_agent", Role.ADMIN),
+            Map.entry("update_app", Role.ADMIN),
             Map.entry("list_files", Role.OPERATOR),
             Map.entry("mkdir", Role.OPERATOR),
             Map.entry("delete_file", Role.OPERATOR),
@@ -151,6 +153,8 @@ public class CommandService {
                 // The agent only accepts keys it reported itself via list_apps, so this cannot inject a command.
                 String key = String.valueOf(a.getOrDefault("appKey", ""));
                 if (key.isBlank() || key.length() > 512) throw bad("uninstall_app needs appKey from list_apps");
+                String appName = a.get("appName") == null ? "" : String.valueOf(a.remove("appName")).trim();
+                authorizeProtectedUninstall(d, a, List.of(key), appName.isEmpty() ? List.of() : List.of(appName));
             }
             case "batch_uninstall" -> {
                 Object raw = a.get("appKeys");
@@ -163,7 +167,13 @@ public class CommandService {
                     if (k.isEmpty() || k.length() > 512) throw bad("Invalid appKey in batch_uninstall");
                     clean.add(k);
                 }
+                List<String> names = new ArrayList<>();
+                Object rawNames = a.remove("appNames");
+                if (rawNames instanceof List<?> nl) {
+                    for (Object o : nl) if (o != null && !String.valueOf(o).isBlank()) names.add(String.valueOf(o).trim());
+                }
                 a.put("appKeys", clean);
+                authorizeProtectedUninstall(d, a, clean, names);
             }
             case "kill_process" -> {
                 Object pid = a.get("pid");
@@ -178,6 +188,12 @@ public class CommandService {
                     throw bad("launch_app needs an appKey from list_apps or an .exe/.lnk path");
                 if (key.length() > 512) throw bad("appKey too long");
             }
+            case "open_path" -> {
+                String p = String.valueOf(a.getOrDefault("path", ""));
+                if (p.isBlank() || p.length() > 500 || p.matches("(?s).*[\\p{Cntrl}\"<>|].*")) throw bad("open_path needs a valid folder or file path");
+                a.keySet().retainAll(java.util.Set.of("path"));
+            }
+            case "update_app" -> a.clear();
             case "update_agent" -> {
                 // The checksum the agent verifies against comes from the published release, never from
                 // the caller, so nobody can talk a PC into accepting a different build.
@@ -227,6 +243,40 @@ public class CommandService {
                 a.put("filename", name);
             }
             default -> { }
+        }
+    }
+
+    private void authorizeProtectedUninstall(Device d, Map<String, Object> a, List<String> keys, List<String> names) {
+        Object rawPwd = a.remove("uninstallPassword");
+        String pwd = rawPwd == null ? null : String.valueOf(rawPwd);
+        boolean lockedMatch = false;
+        if (d.protectedAppsJson != null && !d.protectedAppsJson.isBlank()) {
+            try {
+                JsonNode arr = json.readTree(d.protectedAppsJson);
+                for (JsonNode n : arr) {
+                    String pk = n.path("key").asText("").trim();
+                    String pn = n.path("name").asText("").trim();
+                    boolean hitKey = !pk.isEmpty() && keys.stream().anyMatch(k -> k.equalsIgnoreCase(pk));
+                    boolean hitName = !pn.isEmpty() && names.stream().anyMatch(nm -> nm.equalsIgnoreCase(pn));
+                    if (hitKey || hitName) {
+                        lockedMatch = true;
+                        break;
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+        if (!lockedMatch && !d.isTamperProtected()) return;
+        if (lockedMatch && d.isTamperProtected()) {
+            if (pwd == null || !Tokens.verifyUninstallPassword(pwd, d.uninstallPasswordHash)) {
+                audit.log("server", "PROTECTED_APP_UNINSTALL_DENIED", Hub.deviceLabel(d), String.join(",", keys));
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This app is locked. Enter this PC's uninstall password to uninstall it.");
+            }
+            a.put("unlockAuthorized", true);
+        } else if (pwd != null && !pwd.isEmpty() && d.isTamperProtected()) {
+            if (!Tokens.verifyUninstallPassword(pwd, d.uninstallPasswordHash)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Incorrect uninstall password.");
+            }
+            a.put("unlockAuthorized", true);
         }
     }
 

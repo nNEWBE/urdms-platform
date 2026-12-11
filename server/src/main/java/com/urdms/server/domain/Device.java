@@ -30,6 +30,12 @@ public class Device {
     /** Per-PC admin password hash (PBKDF2) required before uninstalling or disabling tamper protection. */
     @JsonIgnore
     public String uninstallPasswordHash;
+    /** JSON array of {key, name}: installed apps that students must not uninstall without the uninstall password. */
+    @JsonIgnore
+    @Column(length = 8000)
+    public String protectedAppsJson;
+    /** Version of the installed URDMS app on this PC as the agent reports it, e.g. "1.2.3 (build 6)". */
+    public String appVersion;
     public Instant createdAt = Instant.now();
     public Instant lastSeen;
 

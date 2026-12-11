@@ -187,6 +187,8 @@ public class Hub {
         if (l.alert != null) n.put("alert", l.alert);
         n.put("activeSessions", l.activeSessions);
         n.put("tamperProtected", d.isTamperProtected());
+        n.set("protectedApps", protectedApps(d));
+        if (d.appVersion != null && !d.appVersion.isBlank()) n.put("appVersion", d.appVersion);
         return n;
     }
 
@@ -231,7 +233,8 @@ public class Hub {
                 send(ws, Map.of("type", "welcome", "deviceId", d.id, "name", nz(d.name, d.hostname),
                         "lab", nz(d.lab, ""), "iceServers", iceServers(),
                         "tamperProtected", d.isTamperProtected(),
-                        "uninstallHash", nz(d.uninstallPasswordHash, "")));
+                        "uninstallHash", nz(d.uninstallPasswordHash, ""),
+                        "protectedApps", protectedApps(d)));
                 pushRequestsToAgent(d.id);
             });
         } catch (RuntimeException e) {
@@ -293,6 +296,7 @@ public class Hub {
                 d.platform = java.util.Optional.ofNullable(text(m, "platform", d.platform)).map(x -> x.toLowerCase(Locale.ROOT)).orElse(null);
                 d.agentVersion = text(m, "agentVersion", d.agentVersion);
                 d.agentHash = text(m, "agentHash", d.agentHash);
+                d.appVersion = text(m, "appVersion", d.appVersion);
                 if (d.name == null || d.name.isBlank()) d.name = d.hostname;
                 devices.save(d);
                 deviceChanged(d);
@@ -409,7 +413,16 @@ public class Hub {
     public void pushTamperConfig(Device d) {
         sendToAgent(d.id, Map.of("type", "tamper_config",
                 "tamperProtected", d.isTamperProtected(),
-                "uninstallHash", nz(d.uninstallPasswordHash, "")));
+                "uninstallHash", nz(d.uninstallPasswordHash, ""),
+                "protectedApps", protectedApps(d)));
+    }
+
+    /** The PC's protected-software list as a JSON array of {key, name} (empty when none). */
+    public com.fasterxml.jackson.databind.JsonNode protectedApps(Device d) {
+        try {
+            if (d.protectedAppsJson != null && !d.protectedAppsJson.isBlank()) return json.readTree(d.protectedAppsJson);
+        } catch (Exception ignored) { }
+        return json.createArrayNode();
     }
 
     /** @return false if the agent is offline. */

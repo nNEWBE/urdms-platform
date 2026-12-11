@@ -31,9 +31,11 @@ public class WsConfig implements WebSocketConfigurer {
     private final JwtService jwt;
     private final DeviceRepository devices;
     private final ObjectMapper json;
+    private final com.urdms.server.service.RejectedAgents rejected;
 
-    public WsConfig(Hub hub, JwtService jwt, DeviceRepository devices, ObjectMapper json) {
-        this.hub = hub; this.jwt = jwt; this.devices = devices; this.json = json;
+    public WsConfig(Hub hub, JwtService jwt, DeviceRepository devices, ObjectMapper json,
+                    com.urdms.server.service.RejectedAgents rejected) {
+        this.hub = hub; this.jwt = jwt; this.devices = devices; this.json = json; this.rejected = rejected;
     }
 
     @Override
@@ -67,7 +69,10 @@ public class WsConfig implements WebSocketConfigurer {
             String token = query(s, "token");
             Device d = token == null ? null : devices.findByTokenHash(Tokens.sha256(token)).orElse(null);
             if (d == null) {
-                log.warn("Rejected agent connection from {} (bad token)", ip(s));
+                String real = s.getHandshakeHeaders().getFirst("X-Forwarded-For");
+                String from = real != null && !real.isBlank() ? real.split(",")[0].trim() : ip(s);
+                rejected.record(token, from);
+                log.warn("Rejected agent connection from {} (bad token)", from);
                 s.close(CloseStatus.POLICY_VIOLATION.withReason("invalid device token"));
                 return;
             }

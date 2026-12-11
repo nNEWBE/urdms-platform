@@ -289,6 +289,11 @@
   fetch('/downloads/manifest.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(m => {
     if (!m) return;
     const mb = b => Math.round(b / 1048576) + ' MB';
+    const vTag = '?v=' + encodeURIComponent((m.version || '') + '-' + (m.build || ''));
+    document.querySelectorAll('a[href^="/downloads/"]').forEach(a => {
+      const base = a.getAttribute('href').split('?')[0];
+      a.setAttribute('href', base + vTag);
+    });
     for (const k of ['windows', 'android']) {
       if (!m[k]) continue;
       document.querySelectorAll('[data-size="' + k + '"]').forEach(e => e.textContent = mb(m[k].size));

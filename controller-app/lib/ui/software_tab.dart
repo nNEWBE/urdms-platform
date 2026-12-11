@@ -1,8 +1,11 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
+
 import 'package:flutter/material.dart';
 
 import '../core/api.dart';
+import '../core/live.dart';
 import 'kit.dart';
 import 'software_install.dart';
 import 'theme.dart';
@@ -87,6 +90,87 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
   @override
   bool get wantKeepAlive => true;
 
+  // ---- protected software: apps nobody may uninstall on this PC without the uninstall password ----
+
+  List<Map<String, dynamic>> _protected() {
+    final p = Live.I.devices[widget.deviceId]?['protectedApps'];
+    return p is List ? [for (final e in p) Map<String, dynamic>.from(e as Map)] : [];
+  }
+
+  bool _isProtected(Map app) => _protected().any((e) =>
+      '${e['key']}'.toLowerCase() == '${app['appKey']}'.toLowerCase() || '${e['name']}'.toLowerCase() == '${app['name']}'.toLowerCase());
+
+  Future<String?> _askUnlockPassword(String verb, String subject) async {
+    if (Live.I.devices[widget.deviceId]?['tamperProtected'] != true) return '';
+    final ctl = TextEditingController();
+    try {
+      return await showAppDialog<String>(
+        context,
+        title: 'Uninstall password required',
+        description: 'Enter this PC\'s administrator uninstall password to $verb $subject.',
+        width: 420,
+        body: Builder(
+          builder: (c) => AppField('Uninstall password',
+              controller: ctl, obscure: true, autofocus: true, onSubmitted: (v) => Navigator.pop(c, v)),
+        ),
+        actions: [
+          Builder(builder: (c) => AppButton('Cancel', variant: BtnVariant.outline, onPressed: () => Navigator.pop(c))),
+          Builder(builder: (c) => AppButton('Unlock', onPressed: () => Navigator.pop(c, ctl.text))),
+        ],
+      );
+    } finally {
+      ctl.dispose();
+    }
+  }
+
+  Future<void> _saveProtected(List<Map<String, dynamic>> list, {bool wholeLab = false, String? password, String? success}) async {
+    final body = <String, dynamic>{
+      'apps': list,
+      'wholeLab': wholeLab,
+      if (password != null && password.isNotEmpty) 'password': password,
+    };
+    final r = await guard(context, () => Api.I.put('/api/devices/${widget.deviceId}/protected-apps', body), success: success);
+    if (r is Map && mounted) {
+      Live.I.devices[widget.deviceId] = Map<String, dynamic>.from(r);
+      setState(() {});
+    }
+  }
+
+  Future<void> _toggleProtect(Map app) async {
+    final list = _protected();
+    final on = _isProtected(app);
+    if (!on && Live.I.devices[widget.deviceId]?['tamperProtected'] != true) {
+      await confirm(context, 'Set an uninstall password first',
+          'Protected apps ask for this PC\'s uninstall password before they can be removed. Choose "Set uninstall password" at the top of this PC\'s page, then lock the app.',
+          ok: 'OK');
+      return;
+    }
+    String? pwd;
+    if (on) {
+      pwd = await _askUnlockPassword('unlock', '${app['name']}');
+      if (pwd == null || !mounted) return;
+      list.removeWhere((e) =>
+          '${e['key']}'.toLowerCase() == '${app['appKey']}'.toLowerCase() || '${e['name']}'.toLowerCase() == '${app['name']}'.toLowerCase());
+    } else {
+      list.add({'key': '${app['appKey']}', 'name': '${app['name']}'});
+    }
+    await _saveProtected(list, password: pwd, success: on ? '${app['name']} can be uninstalled again' : '${app['name']} is locked against uninstall');
+  }
+
+  Future<void> _copyToLab() async {
+    final lab = '${Live.I.devices[widget.deviceId]?['lab'] ?? ''}';
+    if (lab.isEmpty) {
+      toast(context, 'This PC is not in a lab.', error: true);
+      return;
+    }
+    if (!await confirm(context, 'Protect the same apps on every PC in $lab?',
+        'The lock list of this PC is applied to all PCs of $lab by app name. Their own lists are replaced. Each PC still needs its own uninstall password.',
+        ok: 'Apply to lab')) {
+      return;
+    }
+    await _saveProtected(_protected(), wholeLab: true, success: 'Applied to all PCs in $lab');
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
@@ -160,24 +244,54 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
         danger: true, ok: 'Uninstall')) {
       return;
     }
-    _run('Uninstall ${app['name']}', 'uninstall_app', {'appKey': app['appKey']});
+    String? pwd;
+    if (_isProtected(app)) {
+      pwd = await _askUnlockPassword('uninstall', '${app['name']}');
+      if (pwd == null || !mounted) return;
+    }
+    _run('Uninstall ${app['name']}', 'uninstall_app', {
+      'appKey': app['appKey'],
+      'appName': app['name'],
+      if (pwd != null && pwd.isNotEmpty) 'uninstallPassword': pwd,
+    });
   }
 
   Future<void> _batchUninstall() async {
     if (_selected.isEmpty) return;
+    final selectedApps = (_apps ?? const <Map<String, dynamic>>[]).where((a) => _selected.contains('${a['appKey']}')).toList();
     final n = _selected.length;
     if (!await confirm(context, 'Uninstall $n apps', 'Uninstall $n selected application(s) from this PC?', danger: true, ok: 'Uninstall $n')) return;
+    String? pwd;
+    if (selectedApps.any(_isProtected)) {
+      pwd = await _askUnlockPassword('uninstall', 'locked selected application(s)');
+      if (pwd == null || !mounted) return;
+    }
     final keys = _selected.toList();
+    final names = [for (final a in selectedApps) '${a['name']}'];
     setState(() {
       _selecting = false;
       _selected.clear();
     });
-    _run('Uninstall $n apps', 'batch_uninstall', {'appKeys': keys});
+    _run('Uninstall $n apps', 'batch_uninstall', {
+      'appKeys': keys,
+      'appNames': names,
+      if (pwd != null && pwd.isNotEmpty) 'uninstallPassword': pwd,
+    });
   }
 
   Future<void> _launch(Map app) async {
     final r = await guard(context, () => Api.I.command(widget.deviceId, 'launch_app', {'appKey': app['appKey']}, 20));
     if (r != null && mounted) toast(context, r['status'] == 'OK' ? 'Launched ${app['name']}' : '${r['output']}', error: r['status'] != 'OK');
+  }
+
+  Future<void> _openPath(String path) async {
+    final r = await guard(context, () => Api.I.command(widget.deviceId, 'open_path', {'path': path}, 20));
+    if (r != null && mounted) toast(context, r['status'] == 'OK' ? 'Opened in Explorer on the PC' : '${r['output']}', error: r['status'] != 'OK');
+  }
+
+  Future<void> _copyPath(String path) async {
+    await Clipboard.setData(ClipboardData(text: path));
+    if (mounted) toast(context, 'Path copied');
   }
 
   Future<void> _retag(Map app) async {
@@ -227,12 +341,19 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
     return _fallbackIcon(a);
   }
 
-  Widget _fallbackIcon(Map a) => Container(
-        width: 36,
-        height: 36,
-        decoration: BoxDecoration(color: context.cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(8)),
-        child: Icon(_catIcon(categoryOf(a, _tags)), size: 20, color: context.cs.onSurfaceVariant),
-      );
+  /// Only seen for a moment while the real icon loads: a tile with the app's first letter, never a generic picture.
+  Widget _fallbackIcon(Map a) {
+    final name = '${a['name'] ?? ''}'.trim();
+    final letter = name.isEmpty ? '?' : String.fromCharCode(name.runes.first).toUpperCase();
+    final hue = (name.toLowerCase().hashCode.abs() % 360).toDouble();
+    return Container(
+      width: 36,
+      height: 36,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: HSLColor.fromAHSL(1, hue, 0.45, 0.42).toColor(), borderRadius: BorderRadius.circular(8)),
+      child: Text(letter, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 16)),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -269,6 +390,8 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
           AppButton(_apps == null ? 'Scan installed apps' : 'Rescan',
               icon: Icons.refresh, variant: BtnVariant.secondary, compact: true, busy: _loading, onPressed: widget.online && !_loading ? _load : null),
           if (isAdmin) AppButton('Install software', icon: Icons.download_rounded, compact: true, onPressed: widget.online ? _install : null),
+          if (isAdmin && _protected().isNotEmpty)
+            AppButton('Locked: ${_protected().length} · copy to lab', icon: Icons.lock_outline_rounded, variant: BtnVariant.outline, compact: true, onPressed: _copyToLab),
           if (isAdmin && _apps != null && _apps!.isNotEmpty)
             AppButton(_selecting ? 'Cancel select' : 'Select',
                 icon: _selecting ? Icons.close : Icons.checklist_rounded,
@@ -367,7 +490,25 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
                               ? Checkbox(value: checked, onChanged: (v) => setState(() => v == true ? _selected.add(key) : _selected.remove(key)))
                               : _icon(a),
                           title: Text('${a['name']}', maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Text([a['version'], a['publisher'], a['scope']].where((e) => e != null && '$e'.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
+                          subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text([if (_isProtected(a)) 'Locked', a['version'], a['publisher'], a['scope']].where((e) => e != null && '$e'.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis),
+                            if ('${a['installPath'] ?? ''}'.isNotEmpty)
+                              Tooltip(
+                                message: widget.online && isAdmin ? 'Open this folder in Explorer on the PC' : 'Install folder',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(4),
+                                  onTap: widget.online && isAdmin && !_selecting ? () => _openPath('${a['installPath']}') : null,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(vertical: 2),
+                                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                      Icon(Icons.folder_open_rounded, size: 13, color: context.pal.accent),
+                                      const SizedBox(width: 4),
+                                      Flexible(child: Text('${a['installPath']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: context.pal.accent))),
+                                    ]),
+                                  ),
+                                ),
+                              ),
+                          ]),
                           trailing: _selecting
                               ? null
                               : Row(mainAxisSize: MainAxisSize.min, children: [
@@ -380,8 +521,15 @@ class _SoftwareTabState extends State<SoftwareTab> with AutomaticKeepAliveClient
                                       onPressed: isAdmin ? () => _retag(a) : null,
                                     ),
                                   ),
+                                  if ('${a['installPath'] ?? ''}'.isNotEmpty)
+                                    IconButton(tooltip: 'Copy install path', icon: const Icon(Icons.copy_rounded, size: 18), onPressed: () => _copyPath('${a['installPath']}')),
                                   if (isAdmin && a['launchable'] == true)
                                     IconButton(tooltip: 'Launch on the PC', icon: const Icon(Icons.play_arrow_rounded), onPressed: widget.online ? () => _launch(a) : null),
+                                  if (isAdmin)
+                                    IconButton(
+                                        tooltip: _isProtected(a) ? 'Locked: students need the uninstall password (tap to unlock)' : 'Lock against uninstall by students',
+                                        icon: Icon(_isProtected(a) ? Icons.lock_rounded : Icons.lock_open_rounded, color: _isProtected(a) ? context.pal.accent : null),
+                                        onPressed: () => _toggleProtect(a)),
                                   if (isAdmin)
                                     IconButton(
                                         tooltip: 'Uninstall', icon: Icon(Icons.delete_outline_rounded, color: context.pal.danger), onPressed: widget.online ? () => _uninstall(a) : null),

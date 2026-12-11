@@ -27,6 +27,8 @@ public class DeviceController {
     record CommandReq(String action, Map<String, Object> args) {}
     record TamperReq(String password) {}
     record VerifyUninstallReq(String token, String password) {}
+    record ProtectedApp(String key, String name) {}
+    record ProtectedAppsReq(List<ProtectedApp> apps, Boolean wholeLab, String password) {}
 
     private final DeviceRepository devices;
     private final PairingCodeRepository codes;
@@ -139,7 +141,87 @@ public class DeviceController {
         return hub.view(d);
     }
 
-    /** Called by the PC watchdog service (SYSTEM) using device token to sync the per-PC tamper hash. */
+    /**
+     * Chooses the installed apps that nobody may uninstall on this PC without the uninstall password. The agent
+     * stops any uninstaller of a listed app and asks for the password (see ProtectedApps in the agent).
+     * With {@code wholeLab} the same names are applied to every PC of the lab.
+     */
+    @PutMapping("/devices/{id}/protected-apps")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ObjectNode setProtectedApps(@PathVariable long id, @RequestBody ProtectedAppsReq req) {
+        Device d = find(id);
+        List<ProtectedApp> apps = req == null || req.apps() == null ? List.of() : req.apps().stream()
+                .filter(a -> a != null && a.name() != null && !a.name().isBlank())
+                .map(a -> new ProtectedApp(a.key() == null ? "" : a.key().trim(), a.name().trim()))
+                .limit(200).toList();
+        if (d.isTamperProtected() && unlocksProtectedApp(d, apps)) {
+            String pwd = req == null ? null : req.password();
+            if (pwd == null || !Tokens.verifyUninstallPassword(pwd, d.uninstallPasswordHash)) {
+                audit.log(Current.name(), "PROTECTED_APPS_UNLOCK_DENIED", Hub.deviceLabel(d), null);
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Incorrect uninstall password");
+            }
+        }
+        String json;
+        try {
+            json = apps.isEmpty() ? null : new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(apps);
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Could not read the app list");
+        }
+        List<Device> targets = new ArrayList<>(List.of(d));
+        if (req != null && Boolean.TRUE.equals(req.wholeLab()) && d.lab != null && !d.lab.isBlank()) {
+            devices.findByLab(d.lab).stream().filter(o -> !o.id.equals(d.id)).forEach(targets::add);
+        }
+        for (Device t : targets) {
+            if (!t.id.equals(d.id) && t.isTamperProtected() && unlocksProtectedApp(t, apps)) {
+                // Keep existing locked apps on peer lab PCs protected when copying another PC's lock list.
+                t.protectedAppsJson = mergeProtectedAppsJson(t.protectedAppsJson, apps);
+            } else {
+                t.protectedAppsJson = json;
+            }
+            devices.save(t);
+            hub.deviceChanged(t);
+            hub.pushTamperConfig(t);
+        }
+        audit.log(Current.name(), "PROTECTED_APPS_SET", Hub.deviceLabel(d),
+                apps.size() + " app(s)" + (targets.size() > 1 ? " on " + targets.size() + " PCs" : ""));
+        return hub.view(d);
+    }
+
+    private boolean unlocksProtectedApp(Device d, List<ProtectedApp> next) {
+        for (com.fasterxml.jackson.databind.JsonNode cur : hub.protectedApps(d)) {
+            String ck = cur.path("key").asText("").trim();
+            String cn = cur.path("name").asText("").trim();
+            boolean kept = next.stream().anyMatch(n ->
+                    (!ck.isEmpty() && ck.equalsIgnoreCase(n.key()))
+                    || (!cn.isEmpty() && cn.equalsIgnoreCase(n.name())));
+            if (!kept) return true;
+        }
+        return false;
+    }
+
+    private String mergeProtectedAppsJson(String existingJson, List<ProtectedApp> additions) {
+        List<ProtectedApp> merged = new ArrayList<>();
+        try {
+            if (existingJson != null && !existingJson.isBlank()) {
+                for (var n : new com.fasterxml.jackson.databind.ObjectMapper().readTree(existingJson)) {
+                    String k = n.path("key").asText("").trim(), name = n.path("name").asText("").trim();
+                    if (!name.isEmpty()) merged.add(new ProtectedApp(k, name));
+                }
+            }
+        } catch (Exception ignored) { }
+        for (ProtectedApp a : additions) {
+            boolean exists = merged.stream().anyMatch(m ->
+                    (!a.key().isEmpty() && a.key().equalsIgnoreCase(m.key())) || a.name().equalsIgnoreCase(m.name()));
+            if (!exists && merged.size() < 200) merged.add(a);
+        }
+        try {
+            return merged.isEmpty() ? null : new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(merged);
+        } catch (Exception e) {
+            return existingJson;
+        }
+    }
+
+    /** Called by the PC watchdog service (SYSTEM) using device token to sync tamper hash & protected apps. */
     @GetMapping("/agents/tamper-config")
     public Map<String, Object> agentTamperConfig(
             @RequestHeader(value = "Authorization", required = false) String authHeader,
@@ -152,7 +234,8 @@ public class DeviceController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid device token"));
         return Map.of(
                 "tamperProtected", d.isTamperProtected(),
-                "uninstallHash", d.uninstallPasswordHash == null ? "" : d.uninstallPasswordHash);
+                "uninstallHash", d.uninstallPasswordHash == null ? "" : d.uninstallPasswordHash,
+                "protectedApps", hub.protectedApps(d));
     }
 
     /** Called by the PC installer/agent/device-mode UI to verify a per-PC uninstall password against the server. */

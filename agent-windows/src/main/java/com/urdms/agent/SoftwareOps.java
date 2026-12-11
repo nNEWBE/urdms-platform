@@ -320,6 +320,9 @@ public final class SoftwareOps {
     public static Map<String, Object> uninstall(String appKey) throws Exception {
         InstalledApps.App app = InstalledApps.byKey(appKey)
                 .orElseThrow(() -> new OpException("App not found on this PC (refresh the app list)"));
+        if (app.isStore()) return uninstallStore(app, appKey);
+        if (app.uninstallString() == null || app.uninstallString().isBlank() && !(app.quietUninstallString() != null && !app.quietUninstallString().isBlank()))
+            throw new OpException(app.name() + " does not register an uninstall command, so it cannot be removed from here.");
         List<String> cmd = new ArrayList<>();
         String how;
         if (app.quietUninstallString() != null && !app.quietUninstallString().isBlank()) {
@@ -352,7 +355,7 @@ public final class SoftwareOps {
         // Inno/NSIS uninstallers often hand off to a helper and return at once: wait for the registry entry to vanish.
         boolean gone = false;
         for (int i = 0; i < 60 && !gone; i++) {
-            gone = InstalledApps.byKey(appKey).isEmpty();
+            gone = InstalledApps.byKeyFresh(appKey).isEmpty();
             if (!gone) Thread.sleep(1000);
         }
         if (!gone) throw new OpException("The uninstaller finished (exit " + p.exit + ") but " + app.name() + " is still listed as installed. It may need a restart or manual removal.");
@@ -363,6 +366,25 @@ public final class SoftwareOps {
         r.put("method", how);
         r.put("verifiedGone", true);
         r.put("shortcutsRemoved", removed);
+        return r;
+    }
+
+    /** Removes a Microsoft Store (MSIX) app for the user the agent runs as (or for everyone when elevated). */
+    private static Map<String, Object> uninstallStore(InstalledApps.App app, String appKey) throws Exception {
+        String full = appKey.substring(appKey.lastIndexOf('\\') + 1);
+        if (!full.matches("[A-Za-z0-9._~-]+")) throw new OpException("Unexpected package name for " + app.name());
+        String ps = "$ErrorActionPreference='Stop'; Remove-AppxPackage -Package '" + full + "'" + (Autostart.isAdmin() ? " -AllUsers" : "");
+        Proc p = run(INSTALL_TIMEOUT_SEC, List.of("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps));
+        if (p.timedOut) throw new OpException("Removing " + app.name() + " timed out.");
+        InstalledApps.invalidateStore();
+        if (p.exit != 0 && InstalledApps.byKeyFresh(appKey).isPresent())
+            throw new OpException("Windows could not remove " + app.name() + " (exit " + p.exit + ").\n" + tail(p.out, 1000));
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("summary", "Uninstalled " + app.name());
+        r.put("exitCode", p.exit);
+        r.put("method", "Remove-AppxPackage");
+        r.put("verifiedGone", true);
+        r.put("shortcutsRemoved", 0);
         return r;
     }
 
@@ -421,12 +443,27 @@ public final class SoftwareOps {
 
     // ------------------------------------------------------------------ launch
 
+    /** Shows a folder (or a file, selected in its folder) in Windows Explorer on this PC. */
+    public static String openPath(String path) throws Exception {
+        if (path == null || path.isBlank() || path.length() > 500 || path.matches(".*[\\p{Cntrl}\"<>|].*")) throw new OpException("Invalid path");
+        Path p = Path.of(path.trim());
+        if (Files.isDirectory(p)) new ProcessBuilder("explorer.exe", p.toString()).start();
+        else if (Files.exists(p)) new ProcessBuilder("explorer.exe", "/select," + p).start();
+        else if (p.getParent() != null && Files.isDirectory(p.getParent())) new ProcessBuilder("explorer.exe", p.getParent().toString()).start();
+        else throw new OpException("Folder not found on this PC: " + path);
+        return "Opened " + p;
+    }
+
     public static String launch(String appKey, String path) throws Exception {
         String target = path;
         if ((target == null || target.isBlank()) && appKey != null && !appKey.isBlank()) {
             InstalledApps.App app = InstalledApps.byKey(appKey).orElseThrow(() -> new OpException("App not found on this PC (refresh the list)"));
             target = InstalledApps.launchTarget(app);
             if (target == null) throw new OpException("Could not find a program to start for " + app.name() + ".");
+        }
+        if (target.regionMatches(true, 0, "shell:AppsFolder\\", 0, 17)) {
+            new ProcessBuilder("explorer.exe", target).start();
+            return "Launched " + target.substring(17);
         }
         Path p = Path.of(target);
         String lower = target.toLowerCase(Locale.ROOT);

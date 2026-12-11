@@ -23,6 +23,10 @@ public class AppUpdateWatcher {
     private final Hub hub;
     private final ObjectMapper json = new ObjectMapper();
     private String last;
+    private volatile JsonNode current;
+
+    /** The release list as last read from downloads/manifest.json (null when none). */
+    public JsonNode manifest() { return current; }
 
     public AppUpdateWatcher(@Value("${urdms.web-root:}") String webRoot, Hub hub) {
         this.manifest = webRoot == null || webRoot.isBlank() ? null : Path.of(webRoot).resolve("downloads/manifest.json");
@@ -34,6 +38,7 @@ public class AppUpdateWatcher {
         if (manifest == null || !Files.isRegularFile(manifest)) return;
         try {
             JsonNode n = json.readTree(Files.readString(manifest));
+            current = n;
             String id = n.path("version").asText() + "+" + n.path("build").asText() + "@" + n.path("publishedAt").asText();
             if (last != null && !last.equals(id)) {
                 log.info("New release on the site: {} - telling connected consoles", id);

@@ -1,15 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api.dart';
 import '../core/live.dart';
 import 'exam_alerts.dart';
 import 'kit.dart';
+import 'software_tab.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-/// Exam mode: pick PCs, rules and a timer; then watch a live grid of the exam PCs and a violations feed.
+/// Exam mode: choose PCs, scan allowed PC apps cleanly, configure websites/rules or load saved profiles,
+/// and watch live PC screens alongside a real-time violations feed.
 class ExamPage extends StatefulWidget {
   const ExamPage({super.key});
 
@@ -18,6 +22,8 @@ class ExamPage extends StatefulWidget {
 }
 
 class _ExamPageState extends State<ExamPage> {
+  static const _profilesKey = 'urdms_exam_profiles_v1';
+
   List<Map<String, dynamic>> _sessions = [];
   List<Map<String, dynamic>> _feed = [];
   Map<String, dynamic> _defaults = {};
@@ -25,36 +31,80 @@ class _ExamPageState extends State<ExamPage> {
   Timer? _poll;
   StreamSubscription? _sub;
 
-  // form
+  // Exam rule controllers & state
   final _title = TextEditingController(text: 'Exam');
   final _minutes = TextEditingController(text: '60');
   final _tabs = TextEditingController(text: '1');
   final _launch = TextEditingController();
-  final _sites = TextEditingController();
   final _notice = TextEditingController();
-  final Set<String> _apps = {'chrome.exe'};
-  final _customApps = TextEditingController();
+  final _customExe = TextEditingController();
+  final _siteInput = TextEditingController();
+  final _scanQuery = TextEditingController();
+
+  /// Map of canonical lowercased exe -> {exe, label} so UI chips show friendly names cleanly.
+  final Map<String, ({String exe, String label})> _allowed = {
+    'chrome.exe': (exe: 'chrome.exe', label: 'Chrome'),
+  };
+  final List<String> _blockedSites = [];
   final Set<int> _picked = {};
   bool _blockAi = true;
   bool _fwIps = false;
   bool _starting = false;
 
-  static const _presets = {
-    'Chrome': 'chrome.exe',
-    'Edge': 'msedge.exe',
-    'Firefox': 'firefox.exe',
-    'Notepad': 'notepad.exe',
-    'Calculator': 'CalculatorApp.exe',
-    'VS Code': 'Code.exe',
-    'Word': 'WINWORD.EXE',
-    'Excel': 'EXCEL.EXE',
-    'PowerPoint': 'POWERPNT.EXE',
-    'Acrobat Reader': 'AcroRd32.exe',
+  // PC app scanner state
+  int? _scanDeviceId;
+  String? _scannedDeviceName;
+  bool _scanning = false;
+  List<Map<String, dynamic>>? _scannedApps;
+  Map<String, String> _tags = {};
+  String _scanCat = 'All';
+
+  // Saved reusable exam profiles
+  List<Map<String, dynamic>> _profiles = [];
+
+  static const _presets = <({String label, String exe})>[
+    (label: 'Chrome', exe: 'chrome.exe'),
+    (label: 'Edge', exe: 'msedge.exe'),
+    (label: 'Firefox', exe: 'firefox.exe'),
+    (label: 'VS Code', exe: 'Code.exe'),
+    (label: 'Notepad', exe: 'notepad.exe'),
+    (label: 'Calculator', exe: 'CalculatorApp.exe'),
+    (label: 'Word', exe: 'WINWORD.EXE'),
+    (label: 'Excel', exe: 'EXCEL.EXE'),
+    (label: 'PowerPoint', exe: 'POWERPNT.EXE'),
+    (label: 'Acrobat Reader', exe: 'AcroRd32.exe'),
+  ];
+
+  static const _commonBlocked = ['youtube.com', 'whatsapp.com', 'facebook.com', 'discord.com', 'reddit.com'];
+
+  static const _fallbackExeHints = <String, String>{
+    'google chrome': 'chrome.exe',
+    'microsoft edge': 'msedge.exe',
+    'mozilla firefox': 'firefox.exe',
+    'brave': 'brave.exe',
+    'visual studio code': 'Code.exe',
+    'notepad++': 'notepad++.exe',
+    'intellij idea': 'idea64.exe',
+    'pycharm': 'pycharm64.exe',
+    'clion': 'clion64.exe',
+    'android studio': 'studio64.exe',
+    'eclipse': 'eclipse.exe',
+    'code::blocks': 'codeblocks.exe',
+    'dev-c++': 'devcpp.exe',
+    'sublime text': 'sublime_text.exe',
+    'python': 'python.exe',
+    'microsoft word': 'WINWORD.EXE',
+    'microsoft excel': 'EXCEL.EXE',
+    'microsoft powerpoint': 'POWERPNT.EXE',
+    'adobe acrobat': 'AcroRd32.exe',
+    'vlc': 'vlc.exe',
+    'windows calculator': 'CalculatorApp.exe',
   };
 
   @override
   void initState() {
     super.initState();
+    _loadProfiles();
     _reload();
     _poll = Timer.periodic(const Duration(seconds: 3), (_) => _reload());
     _sub = Live.I.events.listen((m) {
@@ -73,6 +123,14 @@ class _ExamPageState extends State<ExamPage> {
   void dispose() {
     _poll?.cancel();
     _sub?.cancel();
+    _title.dispose();
+    _minutes.dispose();
+    _tabs.dispose();
+    _launch.dispose();
+    _notice.dispose();
+    _customExe.dispose();
+    _siteInput.dispose();
+    _scanQuery.dispose();
     super.dispose();
   }
 
@@ -100,20 +158,218 @@ class _ExamPageState extends State<ExamPage> {
     }
   }
 
-  List<String> _lines(String s) => s.split(RegExp(r'[\n,]')).map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+  Future<void> _loadProfiles() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final raw = sp.getString(_profilesKey);
+      if (raw == null || raw.isEmpty) return;
+      final list = jsonDecode(raw) as List;
+      if (!mounted) return;
+      setState(() => _profiles = [for (final x in list) Map<String, dynamic>.from(x as Map)]);
+    } catch (_) {}
+  }
+
+  Future<void> _saveProfiles() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(_profilesKey, jsonEncode(_profiles));
+  }
+
+  Future<void> _saveCurrentProfile() async {
+    final name = await prompt(context, 'Save exam profile', label: 'Profile name', initial: _title.text.trim());
+    if (name == null || name.trim().isEmpty || !mounted) return;
+    final n = name.trim();
+    final entry = <String, dynamic>{
+      'profileName': n,
+      'title': _title.text.trim().isEmpty ? 'Exam' : _title.text.trim(),
+      'minutes': _minutes.text.trim(),
+      'tabs': _tabs.text.trim(),
+      'launch': _launch.text.trim(),
+      'notice': _notice.text.trim(),
+      'blockAi': _blockAi,
+      'fwIps': _fwIps,
+      'sites': List<String>.from(_blockedSites),
+      'apps': [
+        for (final a in _allowed.values) {'exe': a.exe, 'label': a.label}
+      ],
+    };
+    setState(() {
+      _profiles.removeWhere((p) => '${p['profileName']}'.toLowerCase() == n.toLowerCase());
+      _profiles.insert(0, entry);
+    });
+    await _saveProfiles();
+    if (mounted) toast(context, 'Saved profile "$n"');
+  }
+
+  void _applyProfile(Map<String, dynamic> p) {
+    setState(() {
+      _title.text = '${p['title'] ?? 'Exam'}';
+      _minutes.text = '${p['minutes'] ?? '60'}';
+      _tabs.text = '${p['tabs'] ?? '1'}';
+      _launch.text = '${p['launch'] ?? ''}';
+      _notice.text = '${p['notice'] ?? ''}';
+      _blockAi = p['blockAi'] != false;
+      _fwIps = p['fwIps'] == true;
+      _blockedSites
+        ..clear()
+        ..addAll([for (final s in (p['sites'] as List? ?? const [])) '$s']);
+      _allowed.clear();
+      for (final a in (p['apps'] as List? ?? const [])) {
+        final m = a as Map;
+        final exe = '${m['exe'] ?? ''}'.trim();
+        final label = '${m['label'] ?? exe}'.trim();
+        if (exe.isNotEmpty) _allowed[_normKey(exe)] = (exe: exe, label: label);
+      }
+    });
+    toast(context, 'Loaded profile "${p['profileName']}"');
+  }
+
+  static String _normKey(String exe) {
+    var s = exe.trim().toLowerCase();
+    final sl = s.lastIndexOf(RegExp(r'[\\/]'));
+    if (sl >= 0) s = s.substring(sl + 1);
+    return s.isEmpty || s.endsWith('.exe') ? s : '$s.exe';
+  }
+
+  static String _cleanExe(String exe) {
+    var s = exe.trim();
+    final sl = s.lastIndexOf(RegExp(r'[\\/]'));
+    if (sl >= 0) s = s.substring(sl + 1);
+    if (s.isEmpty) return '';
+    return s.toLowerCase().endsWith('.exe') ? s : '$s.exe';
+  }
+
+  void _allowExe(String exe, String label) {
+    final cleaned = _cleanExe(exe);
+    if (cleaned.isEmpty) return;
+    setState(() => _allowed[_normKey(cleaned)] = (exe: cleaned, label: label.trim().isEmpty ? cleaned : label.trim()));
+  }
+
+  void _removeExe(String exeOrKey) => setState(() => _allowed.remove(_normKey(exeOrKey)));
+
+  String? _detectedExeForApp(Map<String, dynamic> app) {
+    final direct = '${app['exeName'] ?? ''}'.trim();
+    if (direct.isNotEmpty) return direct;
+    final nameLow = '${app['name'] ?? ''}'.toLowerCase();
+    for (final e in _fallbackExeHints.entries) {
+      if (nameLow.contains(e.key)) return e.value;
+    }
+    return null;
+  }
+
+  Future<void> _scanPcApps([int? preferredId]) async {
+    final onlinePcs = Live.I.sortedDevices.where((d) => d['online'] == true).toList();
+    if (onlinePcs.isEmpty) {
+      toast(context, 'No online PCs available to scan.', error: true);
+      return;
+    }
+    int? targetId = preferredId ?? _scanDeviceId;
+    if (targetId == null || !onlinePcs.any((d) => d['id'] == targetId)) {
+      final pickedOnline = onlinePcs.where((d) => _picked.contains(d['id'])).toList();
+      targetId = (pickedOnline.isNotEmpty ? pickedOnline.first : onlinePcs.first)['id'] as int;
+    }
+    final targetDev = onlinePcs.firstWhere((d) => d['id'] == targetId);
+
+    setState(() {
+      _scanDeviceId = targetId;
+      _scanning = true;
+    });
+    try {
+      try {
+        final t = await Api.I.get('/api/software/tags');
+        _tags = {for (final e in (t['tags'] as Map).entries) '${e.key}': '${e.value}'};
+      } catch (_) {}
+      if (!mounted) return;
+      final r = await guard(context, () => Api.I.command(targetId!, 'list_apps', {}, 60));
+      if (!mounted) return;
+      if (r != null && r['status'] == 'OK') {
+        final rawList = jsonDecode(r['output']) as List;
+        final apps = [for (final a in rawList) Map<String, dynamic>.from(a as Map)];
+        apps.sort((a, b) {
+          final ea = _detectedExeForApp(a) != null ? 0 : 1;
+          final eb = _detectedExeForApp(b) != null ? 0 : 1;
+          if (ea != eb) return ea - eb;
+          return '${a['name']}'.toLowerCase().compareTo('${b['name']}'.toLowerCase());
+        });
+        setState(() {
+          _scannedApps = apps;
+          _scannedDeviceName = deviceLabel(targetDev);
+          _scanning = false;
+        });
+        toast(context, 'Scanned ${apps.length} apps from ${deviceLabel(targetDev)}');
+      } else {
+        setState(() => _scanning = false);
+        if (r != null) toast(context, 'Scan failed: ${r['output']}', error: true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _scanning = false);
+        toast(context, 'Scan failed: $e', error: true);
+      }
+    }
+  }
+
+  Future<void> _toggleScannedApp(Map<String, dynamic> app) async {
+    final name = '${app['name'] ?? ''}'.trim();
+    final detected = _detectedExeForApp(app);
+    if (detected != null) {
+      final key = _normKey(detected);
+      if (_allowed.containsKey(key)) {
+        _removeExe(key);
+      } else {
+        _allowExe(detected, name);
+      }
+      return;
+    }
+    final guess = '${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '')}.exe';
+    final entered = await prompt(
+      context,
+      'Executable for $name',
+      label: 'Program .exe filename',
+      initial: guess == '.exe' ? '' : guess,
+    );
+    if (entered == null || entered.trim().isEmpty || !mounted) return;
+    _allowExe(entered.trim(), name);
+  }
+
+  void _addCustomExes() {
+    final parts = _customExe.text.split(RegExp(r'[\n,;]+')).map((e) => e.trim()).where((e) => e.isNotEmpty);
+    var added = 0;
+    for (final p in parts) {
+      _allowExe(p, p);
+      added++;
+    }
+    if (added > 0) _customExe.clear();
+  }
+
+  void _addBlockedSite([String? direct]) {
+    final raw = (direct ?? _siteInput.text).split(RegExp(r'[\s,;]+')).map((e) => e.trim().toLowerCase()).where((e) => e.isNotEmpty);
+    setState(() {
+      for (var d in raw) {
+        d = d.replaceFirst(RegExp(r'^https?://'), '').split('/').first;
+        if (d.isNotEmpty && !_blockedSites.contains(d)) _blockedSites.add(d);
+      }
+      if (direct == null) _siteInput.clear();
+    });
+  }
 
   Future<void> _start() async {
     if (_picked.isEmpty) {
-      toast(context, 'Choose at least one PC', error: true);
+      toast(context, 'Choose at least one PC first.', error: true);
       return;
     }
+    // Include any uncommitted text typed inside custom exe / site input fields smoothly
+    if (_customExe.text.trim().isNotEmpty) _addCustomExes();
+    if (_siteInput.text.trim().isNotEmpty) _addBlockedSite();
+
     final mins = int.tryParse(_minutes.text.trim()) ?? 0;
+    final exeList = [for (final a in _allowed.values) a.exe];
     final ok = await confirm(
         context,
         'Start exam on ${_picked.length} PC(s)?',
-        'The PCs will be locked to ${_apps.isEmpty ? 'no app' : _apps.join(', ')}. Everything else is closed, restart/shutdown and other programs are blocked, '
-            '${_blockAi ? 'AI sites and apps are blocked, ' : ''}and students see a notice that the exam is monitored. '
-            '${mins > 0 ? 'The exam ends automatically after $mins minutes.' : 'There is no timer: you must end the exam yourself.'}',
+        'PCs will be locked to ${exeList.isEmpty ? 'no allowed apps (lockdown)' : exeList.join(', ')}. '
+            'Everything else is closed, restart/shutdown and blocked shortcuts are disabled, '
+            '${_blockAi ? 'AI sites and desktop apps are blocked, ' : ''}and students see a monitored exam notice. '
+            '${mins > 0 ? 'The exam ends automatically after $mins minutes.' : 'No timer: you must end the exam manually.'}',
         ok: 'Start exam',
         danger: true);
     if (!ok || !mounted) return;
@@ -125,9 +381,9 @@ class _ExamPageState extends State<ExamPage> {
               'title': _title.text.trim().isEmpty ? 'Exam' : _title.text.trim(),
               'deviceIds': _picked.toList(),
               'durationMinutes': mins,
-              'allowedApps': [..._apps, ..._lines(_customApps.text)],
+              'allowedApps': exeList,
               'launch': launch.isEmpty ? [] : [launch],
-              'blockedSites': _lines(_sites.text),
+              'blockedSites': _blockedSites,
               'blockAi': _blockAi,
               'maxTabs': int.tryParse(_tabs.text.trim()) ?? 0,
               'notice': _notice.text.trim(),
@@ -247,107 +503,450 @@ class _ExamPageState extends State<ExamPage> {
         ),
       ]);
 
-  // ------------------------------------------------------------------ setup
+  // ------------------------------------------------------------------ setup UI
 
   Widget _setup() {
     final devices = Live.I.sortedDevices;
+    final onlinePcs = devices.where((d) => d['online'] == true).toList();
     final labs = <String, List<Map<String, dynamic>>>{};
     for (final d in devices) {
       labs.putIfAbsent('${d['lab'] ?? 'No lab'}', () => []).add(d);
     }
+    final selectedOnlineCount = devices.where((d) => _picked.contains(d['id']) && d['online'] == true).length;
     final last = _sessions.isEmpty ? null : _sessions.first;
-    return ListView(padding: const EdgeInsets.all(16), children: [
-      Text('Exam mode', style: context.tt.headlineSmall),
-      const SizedBox(height: 4),
-      Text('For supervised exams on institution-owned lab PCs. Students see a notice that the PC is monitored.', style: context.tt.bodyMedium),
-      if (last != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text('Last exam: ${last['title']} (${last['status'].toString().toLowerCase()})', style: context.tt.bodySmall)),
-      const SizedBox(height: 16),
-      AppCard(
-        title: '1. Choose PCs',
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          if (labs.isEmpty) const Text('No PCs paired yet.'),
-          for (final e in labs.entries) ...[
-            Row(children: [
-              Text(e.key, style: context.tt.titleSmall),
-              const Spacer(),
-              TextButton(
-                  onPressed: () => setState(() {
-                        final ids = e.value.map((d) => d['id'] as int);
-                        if (ids.every(_picked.contains)) {
-                          _picked.removeAll(ids);
-                        } else {
-                          _picked.addAll(ids);
-                        }
-                      }),
-                  child: const Text('Whole lab')),
-            ]),
-            Wrap(spacing: 6, runSpacing: 6, children: [
-              for (final d in e.value)
-                FilterChip(
-                  avatar: StatusDot(d['online'] == true, size: 8),
-                  label: Text(deviceLabel(d)),
-                  selected: _picked.contains(d['id']),
-                  onSelected: (v) => setState(() => v ? _picked.add(d['id'] as int) : _picked.remove(d['id'])),
-                ),
-            ]),
-            const SizedBox(height: 8),
+    final wide = MediaQuery.sizeOf(context).width >= 960;
+
+    return ListenableBuilder(
+      listenable: Live.I,
+      builder: (context, _) => ListView(
+        padding: pagePadding(context),
+        children: [
+          PageHeader(
+            'Exam mode',
+            subtitle: 'Lock lab PCs down to approved apps during exams, block AI tools, and monitor violations live.'
+                '${last != null ? '  Last: ${last['title']} (${last['status'].toString().toLowerCase()}).' : ''}',
+            actions: [
+              AppButton('Save profile', icon: Icons.bookmark_add_outlined, variant: BtnVariant.outline, compact: true, onPressed: _saveCurrentProfile),
+            ],
+          ),
+          if (_profiles.isNotEmpty) ...[
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text('Saved profiles:', style: context.tt.labelMedium?.copyWith(color: context.cs.onSurfaceVariant)),
+                for (final p in _profiles)
+                  InputChip(
+                    avatar: const Icon(Icons.bolt_rounded, size: 16),
+                    label: Text('${p['profileName']}'),
+                    onPressed: () => _applyProfile(p),
+                    onDeleted: () async {
+                      setState(() => _profiles.remove(p));
+                      await _saveProfiles();
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
           ],
-        ]),
-      ),
-      const SizedBox(height: 12),
-      AppCard(
-        title: '2. Rules',
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(flex: 3, child: AppField('Exam title', controller: _title)),
-            const SizedBox(width: 10),
-            Expanded(child: AppField('Minutes (0 = no timer)', controller: _minutes, keyboardType: TextInputType.number)),
-            const SizedBox(width: 10),
-            Expanded(child: AppField('Max browser tabs', controller: _tabs, keyboardType: TextInputType.number, helper: '0 = no limit')),
-          ]),
+
+          // 1. Target PCs
+          _buildPcsCard(context, devices, onlinePcs, labs, selectedOnlineCount),
+          const SizedBox(height: 12),
+
+          // 2. Exam details & Restrictions (responsive 2-col on desktop)
+          if (wide)
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Expanded(flex: 6, child: _buildBasicsCard(context)),
+              const SizedBox(width: 12),
+              Expanded(flex: 5, child: _buildSitesCard(context)),
+            ])
+          else ...[
+            _buildBasicsCard(context),
+            const SizedBox(height: 12),
+            _buildSitesCard(context),
+          ],
+          const SizedBox(height: 12),
+
+          // 3. Allowed Apps + Live PC App Scanner
+          _buildAllowedAppsCard(context, onlinePcs),
           const SizedBox(height: 14),
-          Text('Allowed apps (everything else is closed)', style: context.tt.labelMedium),
-          const SizedBox(height: 6),
-          Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final e in _presets.entries)
-              FilterChip(label: Text(e.key), selected: _apps.contains(e.value), onSelected: (v) => setState(() => v ? _apps.add(e.value) : _apps.remove(e.value))),
+
+          // Launch bar
+          _buildStartBar(context, selectedOnlineCount),
+
+          if (_feed.isNotEmpty) ...[
+            const SizedBox(height: 22),
+            Text('Recent exam events', style: context.tt.titleSmall),
+            const SizedBox(height: 6),
+            for (final v in _feed.take(15)) ViolationTile(v),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPcsCard(BuildContext context, List<Map<String, dynamic>> devices, List<Map<String, dynamic>> onlinePcs,
+      Map<String, List<Map<String, dynamic>>> labs, int selectedOnlineCount) {
+    return AppCard(
+      title: '1. Choose PCs',
+      description: _picked.isEmpty
+          ? '${onlinePcs.length} of ${devices.length} PCs online now.'
+          : '${_picked.length} selected ($selectedOnlineCount online). Offline PCs lock automatically as soon as they reconnect.',
+      trailing: Wrap(spacing: 6, runSpacing: 6, children: [
+        AppButton('All online (${onlinePcs.length})',
+            variant: BtnVariant.secondary,
+            compact: true,
+            onPressed: onlinePcs.isEmpty ? null : () => setState(() => _picked.addAll(onlinePcs.map((d) => d['id'] as int)))),
+        if (_picked.isNotEmpty)
+          AppButton('Clear', variant: BtnVariant.ghost, compact: true, onPressed: () => setState(() => _picked.clear())),
+      ]),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (labs.isEmpty) const Text('No PCs paired yet.'),
+        for (final e in labs.entries) ...[
+          Row(children: [
+            Text(e.key, style: context.tt.titleSmall),
+            const SizedBox(width: 8),
+            Text('${e.value.where((d) => d['online'] == true).length}/${e.value.length} online',
+                style: context.tt.bodySmall?.copyWith(color: context.cs.onSurfaceVariant)),
+            const Spacer(),
+            TextButton(
+              onPressed: () => setState(() {
+                final ids = e.value.map((d) => d['id'] as int);
+                if (ids.every(_picked.contains)) {
+                  _picked.removeAll(ids);
+                } else {
+                  _picked.addAll(ids);
+                }
+              }),
+              child: Text(e.value.every((d) => _picked.contains(d['id'])) ? 'Deselect lab' : 'Select lab'),
+            ),
           ]),
-          const SizedBox(height: 10),
-          AppField('Other allowed programs (exe names, comma separated)', controller: _customApps, hint: 'e.g. eclipse.exe, idea64.exe'),
-          const SizedBox(height: 10),
-          AppField('Start this when the exam begins (optional)', controller: _launch, hint: 'https://exam.example.edu  or  chrome.exe https://exam.example.edu', helper: 'The allowed browser opens on the exam page.'),
-          const SizedBox(height: 10),
-          AppField('Extra websites to block (one per line)', controller: _sites, maxLines: 3, hint: 'youtube.com\nwhatsapp.com'),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _blockAi,
-            onChanged: (v) => setState(() => _blockAi = v),
-            title: const Text('Block AI assistants'),
-            subtitle: Text('${(_defaults['aiSites'] as List?)?.length ?? 0} sites (ChatGPT, Gemini, Claude, Copilot, Perplexity, DeepSeek, Poe...) in every browser, and AI desktop apps.'),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final d in e.value)
+              FilterChip(
+                avatar: StatusDot(d['online'] == true, size: 8),
+                label: Text(deviceLabel(d)),
+                selected: _picked.contains(d['id']),
+                onSelected: (v) => setState(() => v ? _picked.add(d['id'] as int) : _picked.remove(d['id'])),
+              ),
+          ]),
+          const SizedBox(height: 8),
+        ],
+      ]),
+    );
+  }
+
+  Widget _buildBasicsCard(BuildContext context) {
+    return AppCard(
+      title: '2. Exam details & timer',
+      description: 'Title, duration, browser tab cap, and optional start page.',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        AppField('Exam title', controller: _title),
+        const SizedBox(height: 12),
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              AppField('Duration (minutes)', controller: _minutes, keyboardType: TextInputType.number, helper: '0 = no auto-stop'),
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final m in [30, 60, 90, 120, 0])
+                  ChoiceChip(
+                    label: Text(m == 0 ? 'No timer' : '${m}m'),
+                    selected: _minutes.text.trim() == '$m',
+                    onSelected: (_) => setState(() => _minutes.text = '$m'),
+                  ),
+              ]),
+            ]),
           ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            value: _fwIps,
-            onChanged: (v) => setState(() => _fwIps = v),
-            title: const Text('Also block the sites\' IP addresses in the firewall'),
-            subtitle: const Text('Stronger, but can affect other sites that share the same hosting provider.'),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              AppField('Max browser tabs', controller: _tabs, keyboardType: TextInputType.number, helper: '0 = unlimited'),
+              const SizedBox(height: 6),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final t in [1, 3, 0])
+                  ChoiceChip(
+                    label: Text(t == 0 ? 'Unlimited' : '$t tab${t == 1 ? '' : 's'}'),
+                    selected: _tabs.text.trim() == '$t',
+                    onSelected: (_) => setState(() => _tabs.text = '$t'),
+                  ),
+              ]),
+            ]),
           ),
-          AppField('Message shown to students (optional)', controller: _notice, maxLines: 2),
         ]),
-      ),
-      const SizedBox(height: 14),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: AppButton('Start exam', icon: Icons.play_circle_outline_rounded, busy: _starting, onPressed: Api.I.isAdmin && !_starting ? _start : null),
-      ),
-      if (!Api.I.isAdmin) const Padding(padding: EdgeInsets.only(top: 8), child: Text('Only administrators can start or end an exam.')),
-      const SizedBox(height: 20),
-      if (_feed.isNotEmpty) ...[
-        Text('Recent exam events', style: context.tt.titleSmall),
+        const SizedBox(height: 12),
+        AppField('Open when exam starts (optional)',
+            controller: _launch,
+            hint: 'https://exam.example.edu  or  chrome.exe https://exam.example.edu',
+            helper: 'Automatically opens this exam portal or app as soon as lockdown starts.'),
+        const SizedBox(height: 10),
+        AppField('Notice banner for students (optional)', controller: _notice, maxLines: 2, hint: 'e.g. Exam in progress — stay on the exam window.'),
+      ]),
+    );
+  }
+
+  Widget _buildSitesCard(BuildContext context) {
+    return AppCard(
+      title: '3. AI & website blocks',
+      description: 'Restrict AI assistants and distracting domains across all browsers.',
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: _blockAi,
+          onChanged: (v) => setState(() => _blockAi = v),
+          title: const Text('Block AI assistants'),
+          subtitle: Text('Blocks ${(_defaults['aiSites'] as List?)?.length ?? 0} AI sites (ChatGPT, Gemini, Claude, Copilot, DeepSeek...) and AI desktop apps.'),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: _fwIps,
+          onChanged: (v) => setState(() => _fwIps = v),
+          title: const Text('Also block site IPs in Windows Firewall'),
+          subtitle: const Text('Stronger against DNS tweaks; may affect other sites sharing a CDN IP.'),
+        ),
         const SizedBox(height: 6),
-        for (final v in _feed.take(15)) ViolationTile(v),
-      ],
-    ]);
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Expanded(
+            child: AppField('Extra websites to block',
+                controller: _siteInput, hint: 'youtube.com (press Enter or Add)', onSubmitted: (_) => _addBlockedSite()),
+          ),
+          const SizedBox(width: 8),
+          AppButton('Add', icon: Icons.add_rounded, variant: BtnVariant.secondary, onPressed: _addBlockedSite),
+        ]),
+        const SizedBox(height: 8),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final s in _commonBlocked)
+            if (!_blockedSites.contains(s))
+              ActionChip(
+                avatar: const Icon(Icons.add_rounded, size: 15),
+                label: Text(s, style: const TextStyle(fontSize: 12)),
+                onPressed: () => _addBlockedSite(s),
+              ),
+        ]),
+        if (_blockedSites.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final s in _blockedSites)
+              InputChip(
+                avatar: const Icon(Icons.block_rounded, size: 15),
+                label: Text(s),
+                onDeleted: () => setState(() => _blockedSites.remove(s)),
+              ),
+          ]),
+        ],
+      ]),
+    );
+  }
+
+  Widget _buildAllowedAppsCard(BuildContext context, List<Map<String, dynamic>> onlinePcs) {
+    final scanTarget = _scanDeviceId != null && onlinePcs.any((d) => d['id'] == _scanDeviceId)
+        ? _scanDeviceId
+        : (onlinePcs.where((d) => _picked.contains(d['id'])).firstOrNull ?? onlinePcs.firstOrNull)?['id'] as int?;
+
+    final allScanned = _scannedApps ?? const <Map<String, dynamic>>[];
+    final counts = <String, int>{};
+    for (final a in allScanned) {
+      counts.update(categoryOf(a, _tags), (v) => v + 1, ifAbsent: () => 1);
+    }
+    final q = _scanQuery.text.trim().toLowerCase();
+    final filtered = allScanned.where((a) {
+      if (_scanCat != 'All' && categoryOf(a, _tags) != _scanCat) return false;
+      if (q.isEmpty) return true;
+      final hay = '${a['name']} ${a['publisher'] ?? ''} ${a['exeName'] ?? ''}'.toLowerCase();
+      return hay.contains(q);
+    }).toList();
+
+    return AppCard(
+      title: '4. Allowed apps (everything else is closed)',
+      description: 'Only the programs listed here stay open during the exam. Scan any online PC to pick apps visually.',
+      trailing: AppBadge('${_allowed.length} allowed', tone: _allowed.isEmpty ? BadgeTone.warning : BadgeTone.accent),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (_allowed.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text('No apps allowed yet — full kiosk lockdown (all non-Windows user apps will be closed).',
+                style: TextStyle(color: context.pal.warning, fontSize: 12.5)),
+          )
+        else
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final e in _allowed.values)
+              InputChip(
+                avatar: const Icon(Icons.check_circle_outline_rounded, size: 16),
+                label: Text(e.label.toLowerCase() == e.exe.toLowerCase() ? e.exe : '${e.label} (${e.exe})'),
+                onDeleted: () => _removeExe(e.exe),
+              ),
+          ]),
+        const SizedBox(height: 12),
+        Text('Quick presets', style: context.tt.labelMedium?.copyWith(color: context.cs.onSurfaceVariant)),
+        const SizedBox(height: 6),
+        Wrap(spacing: 6, runSpacing: 6, children: [
+          for (final p in _presets)
+            FilterChip(
+              label: Text(p.label),
+              selected: _allowed.containsKey(_normKey(p.exe)),
+              onSelected: (v) => v ? _allowExe(p.exe, p.label) : _removeExe(p.exe),
+            ),
+        ]),
+        const SizedBox(height: 14),
+        const Divider(),
+        const SizedBox(height: 10),
+
+        // Scan apps from PC panel
+        Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.apps_rounded, size: 18, color: context.pal.accent),
+            const SizedBox(width: 6),
+            Text('Scan installed apps from a PC', style: context.tt.titleSmall),
+          ]),
+          if (onlinePcs.isNotEmpty)
+            DropdownButton<int>(
+              value: scanTarget,
+              underline: const SizedBox.shrink(),
+              items: [
+                for (final d in onlinePcs)
+                  DropdownMenuItem<int>(value: d['id'] as int, child: Text(deviceLabel(d))),
+              ],
+              onChanged: _scanning ? null : (v) => setState(() => _scanDeviceId = v),
+            ),
+          AppButton(
+            _scannedApps == null ? 'Scan apps from PC' : 'Rescan PC apps',
+            icon: Icons.radar_rounded,
+            variant: BtnVariant.secondary,
+            compact: true,
+            busy: _scanning,
+            onPressed: onlinePcs.isEmpty || _scanning ? null : () => _scanPcApps(scanTarget),
+          ),
+          if (_scannedDeviceName != null)
+            Text('Scanned from $_scannedDeviceName (${allScanned.length} apps)',
+                style: context.tt.bodySmall?.copyWith(color: context.cs.onSurfaceVariant)),
+        ]),
+        if (_scannedApps != null) ...[
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _scanQuery,
+                decoration: InputDecoration(
+                  prefixIcon: const Icon(Icons.search),
+                  hintText: 'Search ${allScanned.length} scanned apps by name, publisher, or .exe',
+                  isDense: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final c in ['All', ...kSoftwareCategories])
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text('$c${c == 'All' ? ' (${allScanned.length})' : counts.containsKey(c) ? ' (${counts[c]})' : ''}'),
+                      selected: _scanCat == c,
+                      onSelected: (_) => setState(() => _scanCat = c),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            height: 280,
+            decoration: BoxDecoration(
+              border: Border.all(color: context.line),
+              borderRadius: BorderRadius.circular(Radii.md),
+            ),
+            child: filtered.isEmpty
+                ? const Center(child: Text('No scanned app matches this filter.'))
+                : ListView.separated(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    itemCount: filtered.length,
+                    separatorBuilder: (_, _) => Divider(height: 1, color: context.line),
+                    itemBuilder: (_, i) {
+                      final app = filtered[i];
+                      final exe = _detectedExeForApp(app);
+                      final isAllowed = exe != null && _allowed.containsKey(_normKey(exe));
+                      final iconKey = app['iconKey'];
+                      return ListTile(
+                        dense: true,
+                        onTap: () => _toggleScannedApp(app),
+                        leading: (iconKey is String && iconKey.isNotEmpty)
+                            ? ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.network(
+                                  '${Api.I.baseUrl}/api/software/icons/$iconKey',
+                                  headers: {'Authorization': 'Bearer ${Api.I.token}'},
+                                  width: 28,
+                                  height: 28,
+                                  errorBuilder: (_, _, _) => const Icon(Icons.apps_rounded, size: 22),
+                                ),
+                              )
+                            : const Icon(Icons.apps_rounded, size: 22),
+                        title: Text('${app['name']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(
+                          exe != null
+                              ? '$exe${app['publisher'] != null ? ' · ${app['publisher']}' : ''}'
+                              : 'No .exe detected automatically — click to enter .exe name',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: exe != null ? context.cs.onSurfaceVariant : context.pal.warning),
+                        ),
+                        trailing: isAllowed
+                            ? AppButton('Allowed', icon: Icons.check_rounded, variant: BtnVariant.secondary, compact: true, onPressed: () => _toggleScannedApp(app))
+                            : AppButton('Allow', icon: Icons.add_rounded, variant: BtnVariant.outline, compact: true, onPressed: () => _toggleScannedApp(app)),
+                      );
+                    },
+                  ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Expanded(
+            child: AppField('Add custom program (.exe)',
+                controller: _customExe, hint: 'e.g. idea64.exe, eclipse.exe, codeblocks.exe', onSubmitted: (_) => _addCustomExes()),
+          ),
+          const SizedBox(width: 8),
+          AppButton('Add program', icon: Icons.add_rounded, variant: BtnVariant.secondary, onPressed: _addCustomExes),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _buildStartBar(BuildContext context, int selectedOnlineCount) {
+    final mins = int.tryParse(_minutes.text.trim()) ?? 0;
+    return AppCard(
+      muted: true,
+      child: Row(children: [
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(
+              _picked.isEmpty
+                  ? 'Select at least one PC above to begin'
+                  : 'Ready: ${_picked.length} PC(s) ($selectedOnlineCount online) · ${_allowed.length} app(s) allowed · ${mins > 0 ? '$mins min' : 'no timer'}',
+              style: context.tt.titleSmall,
+            ),
+            const SizedBox(height: 2),
+            Text(
+              '${_blockAi ? 'AI blocked' : 'AI allowed'} · ${_blockedSites.length} extra blocked site(s)',
+              style: context.tt.bodySmall?.copyWith(color: context.cs.onSurfaceVariant),
+            ),
+          ]),
+        ),
+        const SizedBox(width: 12),
+        AppButton(
+          'Start exam',
+          icon: Icons.play_circle_outline_rounded,
+          busy: _starting,
+          onPressed: Api.I.isAdmin && !_starting ? _start : null,
+        ),
+      ]),
+    );
   }
 }
 

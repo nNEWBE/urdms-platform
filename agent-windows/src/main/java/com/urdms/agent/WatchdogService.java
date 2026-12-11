@@ -23,10 +23,12 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -93,6 +95,7 @@ public final class WatchdogService {
             stopDaemonProcesses();
             Autostart.apply(false);
             AgentState.clear();
+            AppLockGuard.restoreAllForUninstall();
             TamperGuard.clearForUninstall();
             return "Watchdog task and tamper vault removed.";
         }
@@ -213,51 +216,74 @@ public final class WatchdogService {
         }
 
         Set<Long> hardenedPids = new HashSet<>();
+        Set<Long> seenProcPids = new HashSet<>();
+        ProcessHandle.allProcesses().forEach(ph -> seenProcPids.add(ph.pid()));
         long lastSpawnAt = 0;
         long lastSyncAt = 0;
         long lastUpdateCheckAt = 0;
+        long lastHousekeepingAt = 0;
 
         while (running) {
+            boolean appsLocked = AppLockGuard.hasLockedApps();
             try {
-                TamperGuard.restoreAgentConfigIfMissing();
-                AgentConfig cfg = AgentConfig.load();
                 long now = System.currentTimeMillis();
-
-                if (syncNow.getAndSet(false) || now - lastSyncAt > 30_000L) {
-                    lastSyncAt = now;
-                    syncFromServer(cfg);
-                }
-
-                if (updateNow.getAndSet(false) || (now - lastUpdateCheckAt > 120_000L && cfg.isPaired())) {
-                    lastUpdateCheckAt = now;
-                    if (applyUpdateIfBehind(cfg)) return; // swapped via helper; JVM halted
-                }
-
-                Set<Long> trayPids = findTrayAgentPids();
-                hardenedPids.retainAll(trayPids);
-
-                if (TamperGuard.isProtectedLocal()) {
-                    for (Long pid : trayPids) {
-                        if (hardenedPids.add(pid)) {
-                            TamperGuard.hardenProcessPid(pid, true);
-                        }
+                if (appsLocked) {
+                    Set<Long> curPids = new HashSet<>();
+                    List<ProcessHandle> freshPids = new ArrayList<>();
+                    ProcessHandle.allProcesses().forEach(ph -> {
+                        curPids.add(ph.pid());
+                        if (!seenProcPids.contains(ph.pid())) freshPids.add(ph);
+                    });
+                    seenProcPids.retainAll(curPids);
+                    seenProcPids.addAll(curPids);
+                    for (ProcessHandle ph : freshPids) {
+                        AppLockGuard.inspectProcessAsSystem(ph);
                     }
                 }
 
-                if (!pausedByAdmin && trayPids.isEmpty() && cfg.isPaired() && cfg.autoStart
-                        && isInteractiveUserPresent() && now - lastSpawnAt > 4_000L) {
-                    lastSpawnAt = now;
-                    Log.info("Watchdog: tray agent missing in active session - respawning via " + Autostart.TASK);
-                    Autostart.apply(true);
-                    Autostart.lockScheduledTaskAcl();
-                    run(15, "schtasks", "/Run", "/TN", Autostart.TASK);
+                if (syncNow.getAndSet(false) || now - lastSyncAt > 30_000L) {
+                    lastSyncAt = now;
+                    AgentConfig cfg = AgentConfig.load();
+                    syncFromServer(cfg);
+                    AppLockGuard.reconcileLocks();
+                }
+
+                if (now - lastHousekeepingAt >= 2_000L) {
+                    lastHousekeepingAt = now;
+                    TamperGuard.restoreAgentConfigIfMissing();
+                    AgentConfig cfg = AgentConfig.load();
+
+                    if (updateNow.getAndSet(false) || (now - lastUpdateCheckAt > 120_000L && cfg.isPaired())) {
+                        lastUpdateCheckAt = now;
+                        if (applyUpdateIfBehind(cfg)) return; // swapped via helper; JVM halted
+                    }
+
+                    Set<Long> trayPids = findTrayAgentPids();
+                    hardenedPids.retainAll(trayPids);
+
+                    if (TamperGuard.isProtectedLocal()) {
+                        for (Long pid : trayPids) {
+                            if (hardenedPids.add(pid)) {
+                                TamperGuard.hardenProcessPid(pid, true);
+                            }
+                        }
+                    }
+
+                    if (!pausedByAdmin && trayPids.isEmpty() && cfg.isPaired() && cfg.autoStart
+                            && isInteractiveUserPresent() && now - lastSpawnAt > 4_000L) {
+                        lastSpawnAt = now;
+                        Log.info("Watchdog: tray agent missing in active session - respawning via " + Autostart.TASK);
+                        Autostart.apply(true);
+                        Autostart.lockScheduledTaskAcl();
+                        run(15, "schtasks", "/Run", "/TN", Autostart.TASK);
+                    }
                 }
             } catch (Throwable t) {
                 Log.warn("Watchdog loop error: " + t.getMessage());
             }
 
             try {
-                Thread.sleep(2000);
+                Thread.sleep(appsLocked ? 400 : 2000);
             } catch (InterruptedException e) {
                 return;
             }
@@ -311,7 +337,20 @@ public final class WatchdogService {
                         updateNow.set(true);
                         out.println("OK");
                     }
-                    case "STOP_AGENT", "AUTOSTART_OFF", "UNPAIR" -> {
+                    case "RESYNC_LOCKS" -> {
+                        AppLockGuard.reconcileLocks();
+                        syncNow.set(true);
+                        out.println("OK");
+                    }
+                    default -> {
+                        String act = action.trim();
+                        boolean isUnlockApp = act.startsWith("UNINSTALL_PREP:");
+                        boolean isKnown = isUnlockApp || "STOP_AGENT".equals(act)
+                                || "AUTOSTART_OFF".equals(act) || "UNPAIR".equals(act);
+                        if (!isKnown) {
+                            out.println("ERROR:Unknown command");
+                            continue;
+                        }
                         long now = System.currentTimeMillis();
                         if (now < lockedUntil) {
                             out.println("RATE_LIMITED:Too many wrong attempts. Wait 60 seconds.");
@@ -337,13 +376,22 @@ public final class WatchdogService {
                             }
                             failed = 0;
                             lockedUntil = 0;
-                            executeAuthorizedControl(action.trim(), cfg);
-                            out.println("OK");
+                            if (isUnlockApp) {
+                                String key = new String(Base64.getDecoder().decode(act.substring("UNINSTALL_PREP:".length())), StandardCharsets.UTF_8);
+                                String orig = AppLockGuard.prepareAuthorizedUninstall(key);
+                                if (orig == null || orig.isBlank()) {
+                                    out.println("ERROR:Protected app state not found");
+                                } else {
+                                    out.println("OK:" + Base64.getEncoder().encodeToString(orig.getBytes(StandardCharsets.UTF_8)));
+                                }
+                            } else {
+                                executeAuthorizedControl(act, cfg);
+                                out.println("OK");
+                            }
                         } finally {
                             Arrays.fill(pwd, '\0');
                         }
                     }
-                    default -> out.println("ERROR:Unknown command");
                 }
             } catch (Exception ignored) { }
         }
@@ -376,6 +424,7 @@ public final class WatchdogService {
                 stopTrayAgentProcesses();
                 AgentState.clear();
                 Autostart.apply(false);
+                AppLockGuard.restoreAllForUninstall();
                 try { Files.deleteIfExists(AgentConfig.file()); } catch (Exception ignored) { }
                 TamperGuard.clearForUninstall();
                 running = false;
@@ -404,6 +453,9 @@ public final class WatchdogService {
                 boolean prot = j.path("tamperProtected").asBoolean(false);
                 String hash = j.path("uninstallHash").asText("");
                 TamperGuard.saveConfig(cfg, prot, hash);
+                if (j.has("protectedApps")) {
+                    AppLockGuard.syncFromServer(j.path("protectedApps"));
+                }
             }
         } catch (Exception ignored) { }
     }

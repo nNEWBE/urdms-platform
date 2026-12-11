@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  * console shows this PC; every 2 s with an older server that never asks); dispatches commands and signaling.
  */
 public final class ServerConnection {
-    public static final String VERSION = "1.2.3";
+    public static final String VERSION = "1.2.7";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final AgentConfig cfg;
@@ -48,6 +48,7 @@ public final class ServerConnection {
         this.cfg = cfg;
         this.commands = new CommandExecutor(cfg);
         AgentUpdater.progressSink = this::sendJson;
+        AppSelfUpdate.idle = sessions::isEmpty;
     }
 
     public void onStatus(Consumer<String> l) { statusListener = l; }
@@ -118,7 +119,8 @@ public final class ServerConnection {
                     statusListener.accept("Connected to " + cfg.serverUrl);
                     Log.info("Connected to " + cfg.serverUrl);
                     sendJson(Map.of("type", "hello", "hostname", SystemInfo.hostname(), "os", SystemInfo.osName(),
-                            "platform", "windows", "agentVersion", VERSION, "agentHash", AgentUpdater.selfHash()));
+                            "platform", "windows", "agentVersion", VERSION, "agentHash", AgentUpdater.selfHash(),
+                            "appVersion", AppSelfUpdate.installedVersionText()));
                     heartbeat();
                 }
 
@@ -228,9 +230,12 @@ public final class ServerConnection {
             case "welcome" -> {
                 Log.info("Registered as device " + m.path("deviceId").asLong() + " (" + m.path("name").asText() + ")");
                 applyTamperConfig(m.path("tamperProtected").asBoolean(false), m.path("uninstallHash").asText(""));
+                ProtectedApps.update(m.path("protectedApps"));
             }
-            case "tamper_config" -> applyTamperConfig(
-                    m.path("tamperProtected").asBoolean(false), m.path("uninstallHash").asText(""));
+            case "tamper_config" -> {
+                applyTamperConfig(m.path("tamperProtected").asBoolean(false), m.path("uninstallHash").asText(""));
+                ProtectedApps.update(m.path("protectedApps"));
+            }
             case "command" -> {
                 String id = m.path("commandId").asText();
                 String action = m.path("action").asText();
