@@ -118,11 +118,18 @@ public class DeviceController {
         return Map.of("status", "revoked");
     }
 
-    /** Sets, changes, or clears the per-PC admin uninstall password. */
+    /**
+     * Sets, changes, or clears the per-PC admin uninstall password. Only while the PC is connected, so the new
+     * hash reaches the agent at once (an offline PC would keep enforcing the old password, or none).
+     */
     @PutMapping("/devices/{id}/tamper-protection")
     @PreAuthorize("hasRole('ADMIN')")
     public ObjectNode setTamperProtection(@PathVariable long id, @RequestBody(required = false) TamperReq req) {
         Device d = find(id);
+        if (!hub.isOnline(d.id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This PC is offline. The uninstall password can only be set or changed while the PC is connected, so it reaches the PC immediately.");
+        }
         String pwd = req == null || req.password() == null ? "" : req.password();
         if (pwd.isEmpty()) {
             d.uninstallPasswordHash = null;

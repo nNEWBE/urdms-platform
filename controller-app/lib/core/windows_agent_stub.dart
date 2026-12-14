@@ -18,9 +18,9 @@ class WindowsAgent {
   Future<AgentStatus> enroll(String? server) async => _no();
   void cancelEnroll() {}
   Future<AgentStatus> start() async => _no();
-  Future<AgentStatus> stop({String? password}) async => _no();
-  Future<AgentStatus> unpair({String? password}) async => _no();
-  Future<AgentStatus> setAutoStart(bool on, {String? password}) async => _no();
+  Future<AgentStatus> stop({String? password, bool strict = false}) async => _no();
+  Future<AgentStatus> unpair({String? password, bool strict = false}) async => _no();
+  Future<AgentStatus> setAutoStart(bool on, {String? password, bool strict = false}) async => _no();
   Future<bool> firewallAllowed() async => true;
   Future<bool> isTamperProtected() async => false;
 }

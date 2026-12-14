@@ -27,6 +27,7 @@ class TamperProtectionTest {
     @Autowired TestRestTemplate rest;
     @Autowired DeviceRepository devices;
     @Autowired AuditEntryRepository auditRepo;
+    @Autowired com.urdms.server.ws.Hub hub;
     final ObjectMapper json = new ObjectMapper();
 
     private String url(String p) { return "http://localhost:" + port + p; }
@@ -38,6 +39,14 @@ class TamperProtectionTest {
         ResponseEntity<String> r = rest.exchange(url(path), m, new HttpEntity<>(body, h), String.class);
         assertEquals(expect, r.getStatusCode().value(), path + " -> " + r.getBody());
         return r.getBody() == null || r.getBody().isBlank() ? null : json.readTree(r.getBody());
+    }
+
+    /** Marks the device as connected, as if its agent held a live WebSocket. */
+    private void goOnline(Device d) {
+        org.springframework.web.socket.WebSocketSession ws = org.mockito.Mockito.mock(org.springframework.web.socket.WebSocketSession.class);
+        org.mockito.Mockito.when(ws.isOpen()).thenReturn(true);
+        org.mockito.Mockito.when(ws.getId()).thenReturn("test-" + d.id);
+        hub.agentConnected(d.id, ws, "127.0.0.1");
     }
 
     @Test
@@ -78,6 +87,10 @@ class TamperProtectionTest {
         call(HttpMethod.PUT, "/api/devices/" + d.id + "/tamper-protection", admin, Map.of("password", "123"), 400);
         call(HttpMethod.PUT, "/api/devices/" + d.id + "/tamper-protection", opToken, Map.of("password", "secret123"), 403);
         call(HttpMethod.PUT, "/api/devices/" + d.id + "/tamper-protection", userToken, Map.of("password", "secret123"), 403);
+
+        // Offline PC: the password cannot be set (it would not reach the agent)
+        call(HttpMethod.PUT, "/api/devices/" + d.id + "/tamper-protection", admin, Map.of("password", "LabSecret99"), 409);
+        goOnline(d);
 
         // Admin sets per-PC uninstall password; hash is never leaked in /api/devices/{id}
         JsonNode updated = call(HttpMethod.PUT, "/api/devices/" + d.id + "/tamper-protection",
@@ -129,6 +142,7 @@ class TamperProtectionTest {
         pc2.lab = "Lab A"; pc2.tokenHash = Tokens.sha256(Tokens.newDeviceToken());
         pc2 = devices.save(pc2);
 
+        goOnline(pc1);
         call(HttpMethod.PUT, "/api/devices/" + pc1.id + "/tamper-protection", admin, Map.of("password", "AppLock#2026"), 200);
 
         // 1-click lock works without password; protectedApps appears in device view and /api/agents/tamper-config

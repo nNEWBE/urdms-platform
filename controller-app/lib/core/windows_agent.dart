@@ -111,9 +111,11 @@ class WindowsAgent {
     }
   }
 
-  Future<void> _runControl(String action, String? password) async {
+  /// [strict]: a client (not an admin) is acting, so "no password set" is a refusal, not a free pass.
+  Future<void> _runControl(String action, String? password, {bool strict = false}) async {
     _require();
-    final proc = await Process.start(_java(windowless: true), _args(['--control', action, '--password-stdin']));
+    final proc = await Process.start(
+        _java(windowless: true), _args(['--control', action, '--password-stdin', if (strict) '--require-password']));
     proc.stdin.writeln(password ?? '');
     await proc.stdin.flush();
     await proc.stdin.close();
@@ -195,9 +197,9 @@ class WindowsAgent {
     return read();
   }
 
-  Future<AgentStatus> stop({String? password}) async {
+  Future<AgentStatus> stop({String? password, bool strict = false}) async {
     if (installed) {
-      await _runControl('STOP_AGENT', password);
+      await _runControl('STOP_AGENT', password, strict: strict);
       return read();
     }
     final pid = int.tryParse(_props(_find('agent.state'))['pid'] ?? '') ?? 0;
@@ -209,10 +211,10 @@ class WindowsAgent {
 
   /// Registers or removes the agent's start at Windows logon (the agent does the work; see Autostart.java).
   /// A running agent re-applies the saved setting each time it starts, so this also survives updates.
-  Future<AgentStatus> setAutoStart(bool on, {String? password}) async {
+  Future<AgentStatus> setAutoStart(bool on, {String? password, bool strict = false}) async {
     _require();
     if (!on) {
-      await _runControl('AUTOSTART_OFF', password);
+      await _runControl('AUTOSTART_OFF', password, strict: strict);
       return read();
     }
     final r = await Process.run(_java(windowless: true), _args(['--autostart', 'on']));
@@ -235,12 +237,12 @@ class WindowsAgent {
     }
   }
 
-  Future<AgentStatus> unpair({String? password}) async {
+  Future<AgentStatus> unpair({String? password, bool strict = false}) async {
     if (installed) {
-      await _runControl('UNPAIR', password);
+      await _runControl('UNPAIR', password, strict: strict);
       return read();
     }
-    await stop(password: password);
+    await stop(password: password, strict: strict);
     return read();
   }
 }

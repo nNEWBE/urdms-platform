@@ -225,6 +225,17 @@ public final class TamperGuard {
 
     /** Verifies a candidate password against the live server first, then offline guard.dat PBKDF2 verifier. */
     public static VerifyResult verify(AgentConfig cfg, char[] candidate) {
+        return verify(cfg, candidate, false);
+    }
+
+    public static final String NO_PASSWORD_MSG =
+            "No uninstall password has been set for this PC, so it cannot be changed from here. Ask your administrator to set one in the admin panel.";
+
+    /**
+     * @param requirePassword when true (a client, not an admin, is acting) "no password set" is a refusal
+     *                        instead of a free pass.
+     */
+    public static VerifyResult verify(AgentConfig cfg, char[] candidate, boolean requirePassword) {
         char[] copy = candidate == null ? new char[0] : Arrays.copyOf(candidate, candidate.length);
         try {
             if (cfg != null && cfg.isPaired()) {
@@ -241,6 +252,9 @@ public final class TamperGuard {
                         JsonNode j = JSON.readTree(res.body());
                         boolean prot = j.path("protected").asBoolean(false);
                         if (j.path("ok").asBoolean(false)) {
+                            if (requirePassword && !prot) {
+                                return new VerifyResult(VerifyStatus.DENIED, false, NO_PASSWORD_MSG);
+                            }
                             return new VerifyResult(VerifyStatus.OK, prot, "Verified with server");
                         }
                     } else if (res.statusCode() == 403) {
@@ -257,6 +271,7 @@ public final class TamperGuard {
             }
 
             if (!isProtectedLocal()) {
+                if (requirePassword) return new VerifyResult(VerifyStatus.DENIED, false, NO_PASSWORD_MSG);
                 return new VerifyResult(VerifyStatus.OK, false, "Tamper protection not enabled");
             }
             if (copy.length > 0 && verifyPbkdf2(copy, localHash())) {

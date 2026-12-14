@@ -172,7 +172,15 @@ public final class WatchdogService {
      * Sends an admin-password-authenticated control command (STOP_AGENT, AUTOSTART_OFF, UNPAIR)
      * to the local SYSTEM watchdog. Returns null when the watchdog daemon is not running.
      */
+    public static final String STRICT_PREFIX = "STRICT|";
+
     public static String sendControl(String action, char[] password) {
+        return sendControl(action, password, false);
+    }
+
+    /** With {@code strict}, the watchdog refuses when no uninstall password is set (client accounts). */
+    public static String sendControl(String action, char[] password, boolean strict) {
+        if (strict) action = STRICT_PREFIX + action;
         Path portFile = TamperGuard.watchdogPortFile();
         if (!Files.exists(portFile)) return null;
         int port;
@@ -354,6 +362,8 @@ public final class WatchdogService {
                     }
                     default -> {
                         String act = action.trim();
+                        boolean strict = act.startsWith(STRICT_PREFIX);
+                        if (strict) act = act.substring(STRICT_PREFIX.length());
                         boolean isUnlockApp = act.startsWith("UNINSTALL_PREP:");
                         boolean isKnown = isUnlockApp || "STOP_AGENT".equals(act)
                                 || "AUTOSTART_OFF".equals(act) || "UNPAIR".equals(act);
@@ -369,7 +379,7 @@ public final class WatchdogService {
                         char[] pwd = decodeBase64Chars(b64Pwd);
                         try {
                             AgentConfig cfg = AgentConfig.load();
-                            TamperGuard.VerifyResult vr = TamperGuard.verify(cfg, pwd);
+                            TamperGuard.VerifyResult vr = TamperGuard.verify(cfg, pwd, strict);
                             if (!vr.ok()) {
                                 if (vr.status() == TamperGuard.VerifyStatus.RATE_LIMITED) {
                                     lockedUntil = now + LOCKOUT_MS;

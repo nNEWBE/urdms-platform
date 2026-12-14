@@ -1,5 +1,6 @@
 package com.urdms.agent;
 
+import java.util.Arrays;
 import javax.swing.*;
 
 /**
@@ -90,7 +91,8 @@ public final class AgentMain {
         if (args.length >= 2 && args[0].equals("--control")) {
             String action = args[1].trim();
             char[] pwd = readPasswordArgOrStdin(args);
-            handleLocalControl(action, pwd);
+            boolean strict = Arrays.asList(args).contains("--require-password");
+            handleLocalControl(action, pwd, strict);
             return;
         }
 
@@ -270,9 +272,9 @@ public final class AgentMain {
         return TamperGuard.readPasswordFromStdin();
     }
 
-    private static void handleLocalControl(String action, char[] pwd) {
+    private static void handleLocalControl(String action, char[] pwd, boolean strict) {
         try {
-            String wRes = WatchdogService.sendControl(action, pwd);
+            String wRes = WatchdogService.sendControl(action, pwd, strict);
             if (wRes != null) {
                 if (wRes.startsWith("OK")) {
                     System.out.println("OK");
@@ -283,8 +285,8 @@ public final class AgentMain {
                 return;
             }
             AgentConfig cfg = AgentConfig.load();
-            if (TamperGuard.isProtectedEffective(cfg)) {
-                TamperGuard.VerifyResult vr = TamperGuard.verify(cfg, pwd);
+            if (strict || TamperGuard.isProtectedEffective(cfg)) {
+                TamperGuard.VerifyResult vr = TamperGuard.verify(cfg, pwd, strict);
                 if (!vr.ok()) {
                     System.err.println(vr.message());
                     System.exit(vr.status() == TamperGuard.VerifyStatus.RATE_LIMITED ? 2 : 1);

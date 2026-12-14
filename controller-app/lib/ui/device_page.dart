@@ -145,6 +145,10 @@ class _DevicePageState extends State<DevicePage> {
   }
 
   Future<void> _tamperPassword(Map<String, dynamic> d) async {
+    if (d['online'] != true) {
+      toast(context, '${deviceLabel(d)} is offline. The uninstall password can only be set or changed while the PC is connected, so it reaches the PC immediately.', error: true);
+      return;
+    }
     final currentlyOn = d['tamperProtected'] == true;
     final p1 = TextEditingController();
     final p2 = TextEditingController();
@@ -152,7 +156,7 @@ class _DevicePageState extends State<DevicePage> {
       final result = await showAppDialog<String>(
         context,
         title: currentlyOn ? 'Uninstall password' : 'Set uninstall password',
-        description: 'Students will need this password to uninstall URDMS, turn off device protection, or unpair ${deviceLabel(d)}.',
+        description: 'Clients will need this password to uninstall URDMS, stop the agent, turn off start-after-restart, or unpair ${deviceLabel(d)}.',
         width: 440,
         body: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           AppField(currentlyOn ? 'New uninstall password' : 'Uninstall password',

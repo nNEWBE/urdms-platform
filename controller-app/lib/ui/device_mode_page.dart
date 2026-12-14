@@ -113,10 +113,28 @@ class _DeviceModePageState extends State<DeviceModePage> {
         return AgentBridge.pair(Api.I.baseUrl, r['code'].toString());
       }, success: _pairedMsg);
 
-  /// Prompts for the per-PC uninstall password only when tamper protection is active. Returns null if cancelled.
+  /// Everyone except a signed-in admin (clients, or nobody signed in) needs the admin-set password.
+  bool get _strict => !Api.I.isAdmin;
+
+  /// Prompts for the per-PC uninstall password. Admins are only asked when a password is set; clients must
+  /// always have one (no password set = they cannot do it at all). Returns null if cancelled or refused.
   Future<String?> _askAdminPassword(String actionLabel) async {
     final prot = await AgentBridge.isTamperProtected();
-    if (!prot) return '';
+    if (!prot) {
+      if (!_strict) return '';
+      if (mounted) {
+        await showAppDialog<void>(
+          context,
+          title: 'Administrator password needed',
+          description: 'No uninstall password has been set for this PC, so you cannot $actionLabel. '
+              'Ask your administrator to set one on the PC\'s page in the admin panel (the PC must be online).',
+          width: 420,
+          body: const SizedBox.shrink(),
+          actions: [Builder(builder: (c) => AppButton('OK', onPressed: () => Navigator.pop(c)))],
+        );
+      }
+      return null;
+    }
     if (!mounted) return null;
     final ctl = TextEditingController();
     try {
@@ -146,7 +164,7 @@ class _DeviceModePageState extends State<DeviceModePage> {
     }
     final pwd = await _askAdminPassword('stop the agent');
     if (pwd == null) return;
-    await _run(() => AgentBridge.stop(password: pwd), success: 'Agent stopped');
+    await _run(() => AgentBridge.stop(password: pwd, strict: _strict), success: 'Agent stopped');
   }
 
   Future<void> _toggleAutoStart(bool v) async {
@@ -156,7 +174,7 @@ class _DeviceModePageState extends State<DeviceModePage> {
     }
     final pwd = await _askAdminPassword('turn off start after restart');
     if (pwd == null) return;
-    await _run(() => AgentBridge.setAutoStart(false, password: pwd), success: 'Start after restart turned off');
+    await _run(() => AgentBridge.setAutoStart(false, password: pwd, strict: _strict), success: 'Start after restart turned off');
   }
 
   Future<void> _unpair() async {
@@ -166,7 +184,7 @@ class _DeviceModePageState extends State<DeviceModePage> {
     if (!ok) return;
     final pwd = await _askAdminPassword('unpair this PC');
     if (pwd == null) return;
-    await _run(() => AgentBridge.unpair(password: pwd), success: 'Unpaired');
+    await _run(() => AgentBridge.unpair(password: pwd, strict: _strict), success: 'Unpaired');
   }
 
   @override

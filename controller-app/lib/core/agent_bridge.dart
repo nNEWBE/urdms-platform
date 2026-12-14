@@ -46,8 +46,9 @@ class AgentBridge {
   static Future<AgentStatus> enroll(String? server) => WindowsAgent.I.enroll(server);
   static void cancelEnroll() => WindowsAgent.I.cancelEnroll();
   static Future<AgentStatus> start() => WindowsAgent.I.start();
-  static Future<AgentStatus> stop({String? password}) => WindowsAgent.I.stop(password: password);
-  static Future<AgentStatus> unpair({String? password}) => WindowsAgent.I.unpair(password: password);
+  static Future<AgentStatus> stop({String? password, bool strict = false}) => WindowsAgent.I.stop(password: password, strict: strict);
+  static Future<AgentStatus> unpair({String? password, bool strict = false}) => WindowsAgent.I.unpair(password: password, strict: strict);
   /// Start the agent at logon after a restart.
-  static Future<AgentStatus> setAutoStart(bool on, {String? password}) => WindowsAgent.I.setAutoStart(on, password: password);
+  static Future<AgentStatus> setAutoStart(bool on, {String? password, bool strict = false}) =>
+      WindowsAgent.I.setAutoStart(on, password: password, strict: strict);
 }
