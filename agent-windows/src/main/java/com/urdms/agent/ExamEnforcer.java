@@ -80,6 +80,14 @@ public final class ExamEnforcer {
     private long disconnectedSince;
     private boolean netReported;
     private final Set<Long> killed = ConcurrentHashMap.newKeySet();
+    /**
+     * Programs that were already open when the lock started are closed during the first sweep. That is the lock doing its
+     * job, not something the student did, so they are collected here and reported once as an info event (no alarm).
+     */
+    private static final long STARTUP_GRACE_MS = 6000;
+    private volatile long startedAt;
+    private final Set<String> startupClosed = new java.util.concurrent.ConcurrentSkipListSet<>();
+    private boolean startupReported;
 
     public ExamEnforcer(JsonNode st, Reporter rep) {
         this.rep = rep;
@@ -93,7 +101,11 @@ public final class ExamEnforcer {
             if (!parts.isEmpty()) {
                 String first = parts.get(0).replace("\"", "").trim();
                 String low = first.toLowerCase(Locale.ROOT);
-                if (!first.isEmpty() && !low.startsWith("http://") && !low.startsWith("https://")) {
+                if (low.startsWith("http://") || low.startsWith("https://")) {
+                    // A start page opens in the default browser, so that browser must stay open or the page is killed at once.
+                    String browser = ExamMode.defaultBrowserExe();
+                    if (!browser.isEmpty()) allowed.add(browser);
+                } else if (!first.isEmpty()) {
                     String exe = norm(first);
                     if (!exe.isEmpty()) allowed.add(exe);
                 }
@@ -118,6 +130,7 @@ public final class ExamEnforcer {
     }
 
     public void start() {
+        startedAt = System.currentTimeMillis();
         running = true;
         loop = new Thread(this::run, "exam-enforcer");
         loop.setDaemon(true);
@@ -145,6 +158,7 @@ public final class ExamEnforcer {
                 if (hideTaskbar) hideTaskbarNow();
                 if (tick % 5 == 0 && maxTabs > 0) checkTabs();
                 if (tick % 10 == 0) checkNetwork();
+                if (!startupReported && !inStartup()) reportStartupCleanup();
             } catch (Throwable t) {
                 Log.warn("Exam enforcer: " + t);
             }
@@ -162,6 +176,15 @@ public final class ExamEnforcer {
     }
 
     private boolean isAllowed(String exe) { return allowed.contains(exe); }
+
+    private boolean inStartup() { return System.currentTimeMillis() - startedAt < STARTUP_GRACE_MS; }
+
+    private void reportStartupCleanup() {
+        startupReported = true;
+        if (startupClosed.isEmpty()) return;
+        rep.report("STARTUP_CLEANUP", "info", "Closed programs that were open when the exam started: " + String.join(", ", startupClosed));
+        startupClosed.clear();
+    }
 
     /**
      * True when [pid] was spawned by an explicitly allowed app (e.g. IDE language server, helper dialog, or run child)
@@ -267,7 +290,8 @@ public final class ExamEnforcer {
                 boolean explorerWindow = w.exe.equals("explorer.exe") && (w.cls.equals("CabinetWClass") || w.cls.equals("ExploreWClass") || w.cls.equals("#32770"));
                 boolean uwp = w.exe.equals("applicationframehost.exe") || w.exe.equals("systemsettings.exe") || w.exe.equals("pickerhost.exe") || w.exe.equals("shellhost.exe");
                 if ((explorerWindow || uwp) && !w.title.isEmpty() && !w.title.equals("Program Manager")) {
-                    if (!limited("close" + w.title, 3000)) rep.report("APP_BLOCKED", "medium", "Closed " + (w.title.isEmpty() ? w.cls : w.title) + " (" + w.exe + ")");
+                    if (inStartup()) startupClosed.add(w.title + " (" + w.exe + ")");
+                    else if (!limited("close" + w.title, 3000)) rep.report("APP_BLOCKED", "medium", "Closed " + (w.title.isEmpty() ? w.cls : w.title) + " (" + w.exe + ")");
                     u.PostMessage(w.hwnd, 0x0010 /* WM_CLOSE */, null, null);
                 }
                 continue;
@@ -277,7 +301,7 @@ public final class ExamEnforcer {
         }
         if (kiosk && !fgAllowed && allowedMain != null) {
             // Something else (or nothing) has focus: put the exam program back in front.
-            if (fg != null && !isOwnWindow(fg)) {
+            if (fg != null && !isOwnWindow(fg) && !inStartup()) {
                 if (!limited("focus", 4000)) rep.report("FOCUS_LOST", "low", "Focus left the exam program (" + describe(fg) + ") and was returned");
             }
             u.ShowWindow(allowedMain.hwnd, WinUser.SW_MAXIMIZE);
@@ -334,6 +358,7 @@ public final class ExamEnforcer {
         if (!ok) { // another user's / elevated process: try the system tool
             try { new ProcessBuilder("taskkill", "/F", "/T", "/PID", String.valueOf(pid)).start(); } catch (Exception ignored) { }
         }
+        if (inStartup()) { startupClosed.add(exe); return; }
         String type = exe.equals("taskmgr.exe") ? "TASKMGR_ATTEMPT" : (exe.equals("cmd.exe") || exe.contains("powershell") || exe.equals("pwsh.exe") || exe.equals("wt.exe")) ? "SHELL_ATTEMPT" : "APP_BLOCKED";
         rep.report(type, "high", "Killed " + exe + " (" + how + ")");
     }

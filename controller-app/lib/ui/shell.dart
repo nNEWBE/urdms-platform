@@ -8,6 +8,7 @@ import '../core/live.dart';
 import '../main.dart' show themeMode, setTheme;
 import 'admin_pages.dart';
 import 'bottom_bar.dart';
+import 'broadcast_page.dart';
 import 'analytics_page.dart';
 import 'dashboard_page.dart';
 import 'labs_page.dart';
@@ -58,6 +59,9 @@ class _ShellState extends State<Shell> {
         _Dest('My PCs', Icons.computer_outlined, Icons.computer_rounded, 'Home', () => const MyPcsPage()),
         _Dest('Share', Icons.swap_horiz_outlined, Icons.swap_horiz_rounded, 'Home', () => const ShareHubPage()),
         _Dest('Class', Icons.school_outlined, Icons.school_rounded, 'Home', () => const ClassHubPage()),
+        // Windows only: lets this PC be reached by an admin or viewer. Pairing needs a code from an admin.
+        if (AgentBridge.supported)
+          _Dest('Device mode', Icons.desktop_windows_outlined, Icons.desktop_windows_rounded, 'Home', () => const DeviceModePage()),
         _Dest('Settings', Icons.settings_outlined, Icons.settings_rounded, 'Account', () => const SettingsPage()),
       ];
     }
@@ -68,9 +72,10 @@ class _ShellState extends State<Shell> {
       if (Api.I.isOperator) _Dest('Requests', Icons.inbox_outlined, Icons.inbox_rounded, 'Monitor', () => const RequestsPage()),
       _Dest('Share', Icons.swap_horiz_outlined, Icons.swap_horiz_rounded, 'Monitor', () => const ShareHubPage()),
       _Dest('Class', Icons.school_outlined, Icons.school_rounded, 'Monitor', () => const ClassHubPage()),
-      if (AgentBridge.supported && Api.I.isAdmin)
+      if (AgentBridge.supported)
         _Dest('Device mode', Icons.desktop_windows_outlined, Icons.desktop_windows_rounded, 'Manage', () => const DeviceModePage()),
       if (Api.I.isOperator) _Dest('Exam mode', Icons.shield_outlined, Icons.shield_rounded, 'Manage', () => const ExamPage()),
+      _Dest('Share screen', Icons.cast_outlined, Icons.cast_rounded, 'Manage', () => const BroadcastPage()),
       _Dest('Software Catalog', Icons.apps_outlined, Icons.apps_rounded, 'Manage', () => const CatalogPage()),
       _Dest('Blocklist', Icons.block_outlined, Icons.block_rounded, 'Manage', () => const BlocklistPage()),
       _Dest('Users', Icons.manage_accounts_outlined, Icons.manage_accounts_rounded, 'Admin', () => const UsersPage(), adminOnly: true),
@@ -154,7 +159,7 @@ class _ShellState extends State<Shell> {
         opacity: anim,
         child: SlideTransition(position: Tween(begin: const Offset(0, 0.015), end: Offset.zero).animate(anim), child: child),
       ),
-      child: KeyedSubtree(key: ValueKey(_index), child: dests[_index].page()),
+      child: RepaintBoundary(key: ValueKey(_index), child: dests[_index].page()),
     );
 
     final withBanner = Column(children: [const UpdateBanner(), Expanded(child: page)]);

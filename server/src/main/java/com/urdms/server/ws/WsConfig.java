@@ -44,11 +44,12 @@ public class WsConfig implements WebSocketConfigurer {
         r.addHandler(new ConsoleHandler(), "/ws/console").setAllowedOriginPatterns("*");
     }
 
-    /** Large enough for base64 thumbnails and SDP blobs. */
+    /** Large enough for base64 thumbnails, SDP blobs and screen-broadcast frames. */
     @Bean
     public ServletServerContainerFactoryBean createWebSocketContainer() {
         ServletServerContainerFactoryBean c = new ServletServerContainerFactoryBean();
         c.setMaxTextMessageBufferSize(2 * 1024 * 1024);
+        c.setMaxBinaryMessageBufferSize(4 * 1024 * 1024); // screen broadcast JPEG frames
         c.setMaxSessionIdleTimeout(120_000L);
         return c;
     }

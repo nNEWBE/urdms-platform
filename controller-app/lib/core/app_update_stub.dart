@@ -9,3 +9,5 @@ Future<void> installWindows(String url, String sha256, int size, void Function(d
 Future<void> openExternal(String url) async {
   await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
 }
+
+String updateLogPath() => '';

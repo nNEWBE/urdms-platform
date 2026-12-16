@@ -483,10 +483,10 @@ class _BorderBeamState extends State<BorderBeam> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final color = widget.color ?? context.pal.accent;
-    return CustomPaint(
+    return RepaintBoundary(child: CustomPaint(
       foregroundPainter: _BeamPainter(_c, color, widget.radius, context.line),
       child: widget.child,
-    );
+    ));
   }
 }
 

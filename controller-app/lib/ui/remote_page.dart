@@ -37,7 +37,15 @@ class _RemotePageState extends State<RemotePage> {
   bool _connected = false;
   bool _ended = false;
   bool _remoteSet = false;
+  bool _iceUp = false; // the network path is up; a picture has not necessarily arrived yet
+  int _attempt = 0; // automatic retries used for this viewer
+  static const _maxRetries = 3;
+  Timer? _frameWatchdog;
   final List<RTCIceCandidate> _pendingIce = [];
+  // Offer/candidates that arrive from the PC before our peer connection exists (it is created on session_created,
+  // which takes a moment the first time). They used to be dropped, which left the session waiting for the retry timer.
+  final List<Map<String, dynamic>> _early = [];
+  Future<void>? _rendererInit;
   late bool _control = widget.control;
   bool _showKeyboard = false;
   bool _rightClickNext = false;
@@ -84,9 +92,7 @@ class _RemotePageState extends State<RemotePage> {
   }
 
   Future<void> _start() async {
-    await _renderer.initialize();
-    _renderer.onResize = () => mounted ? setState(() {}) : null;
-    _renderer.onFirstFrameRendered = _markConnected;
+    // Ask for the session first: the PC starts building its offer while the renderer is still initialising.
     _sub = Live.I.signals.listen(_onSignal);
     Live.I.send({
       'type': 'open_session',
@@ -94,6 +100,12 @@ class _RemotePageState extends State<RemotePage> {
       'control': widget.control,
       'mode': widget.camera ? 'camera' : 'screen',
     });
+    _rendererInit = () async {
+      await _renderer.initialize();
+      _renderer.onResize = () => mounted ? setState(() {}) : null;
+      _renderer.onFirstFrameRendered = _markConnected;
+    }();
+    await _rendererInit;
   }
 
   Future<void> _onSignal(Map<String, dynamic> m) async {
@@ -108,10 +120,21 @@ class _RemotePageState extends State<RemotePage> {
         _sessionId = m['sessionId'];
         _setState('Connecting peer-to-peer...');
         _startConnectWatchdog();
+        await _rendererInit;
         await _createPeer(List<dynamic>.from(m['iceServers'] ?? []));
+        // Replay what the PC sent while the peer connection was being created.
+        final queued = List<Map<String, dynamic>>.of(_early);
+        _early.clear();
+        for (final e in queued) {
+          await _onSignal(e);
+        }
         break;
       case 'signal':
-        if (m['sessionId'] != _sessionId || _pc == null) return;
+        if (m['sessionId'] != _sessionId) return;
+        if (_pc == null) {
+          _early.add(m);
+          return;
+        }
         switch (m['kind']) {
           case 'offer':
             _setState('Connecting peer-to-peer...');
@@ -155,8 +178,67 @@ class _RemotePageState extends State<RemotePage> {
     return merged;
   }
 
+  /// The network path is up. The "Connecting" card stays until a real frame has been drawn, otherwise the
+  /// viewer would show an empty black video. If no picture shows up, the session is restarted.
+  void _pathUp() {
+    if (_iceUp || _connected) return;
+    _iceUp = true;
+    _connectWatchdog?.cancel();
+    _setState('Connected · waiting for the picture...');
+    _startStats();
+    _frameWatchdog?.cancel();
+    _frameWatchdog = Timer(const Duration(seconds: 8), () {
+      if (!mounted || _connected || _ended) return;
+      _retry('No picture received');
+    });
+  }
+
+  /// Starts the session again from scratch (a failed or black connection) a few times before giving up.
+  Future<void> _retry(String why) async {
+    if (!mounted || _connected || _retrying) return;
+    if (_attempt >= _maxRetries) {
+      _setState('$why. Could not get a picture from this PC after ${_attempt + 1} tries. Check that the PC is online and unlocked, then reconnect.');
+      _ended = true;
+      return;
+    }
+    _retrying = true;
+    _attempt++;
+    _setState('$why - retrying ($_attempt of $_maxRetries)...');
+    _statsTimer?.cancel();
+    _connectWatchdog?.cancel();
+    _frameWatchdog?.cancel();
+    final old = _sessionId;
+    try {
+      if (old != null) Live.I.send({'type': 'signal', 'sessionId': old, 'kind': 'end'});
+      _input?.close();
+      _mouse?.close();
+    } catch (_) {}
+    await _pc?.close();
+    _pc = null;
+    _input = null;
+    _mouse = null;
+    _sessionId = null;
+    _remoteSet = false;
+    _iceUp = false;
+    _pendingIce.clear();
+    _early.clear();
+    _renderer.srcObject = null;
+    await Future.delayed(const Duration(milliseconds: 800));
+    _retrying = false;
+    if (!mounted) return;
+    Live.I.send({
+      'type': 'open_session',
+      'deviceId': widget.deviceId,
+      'control': widget.control,
+      'mode': widget.camera ? 'camera' : 'screen',
+    });
+  }
+
+  bool _retrying = false;
+
   void _markConnected() {
     _connectWatchdog?.cancel();
+    _frameWatchdog?.cancel();
     if (_connected) return;
     _connected = true;
     _setState(widget.camera ? 'Connected · camera' : (_control ? 'Connected · remote control' : 'Connected · view only'));
@@ -165,8 +247,12 @@ class _RemotePageState extends State<RemotePage> {
 
   void _startConnectWatchdog() {
     _connectWatchdog?.cancel();
-    _connectWatchdog = Timer(const Duration(seconds: 12), () {
-      if (!mounted || _connected || _ended) return;
+    _connectWatchdog = Timer(const Duration(seconds: 9), () {
+      if (!mounted || _connected || _iceUp || _ended) return;
+      if (_attempt < _maxRetries) {
+        _retry(_remoteSet ? 'Connection is taking too long' : 'The PC has not answered');
+        return;
+      }
       _setState(_remoteSet
           ? 'Still connecting. The PC and this viewer are on different networks and the relay (TURN, port 3478 on the server) is not reachable.'
           : 'The PC has not answered yet. Its agent may be starting up or outdated; try again in a moment.');
@@ -177,6 +263,9 @@ class _RemotePageState extends State<RemotePage> {
     _pc = await createPeerConnection({
       'iceServers': _withFallbackStun(iceServers),
       'sdpSemantics': 'unified-plan',
+      // Start gathering (TURN allocation over TCP takes a few round trips) now, in parallel with the PC building
+      // its offer, instead of only after the offer has arrived.
+      'iceCandidatePoolSize': 2,
     });
     _pc!.onIceCandidate = (c) {
       if (c.candidate == null || c.candidate!.isEmpty) return;
@@ -207,10 +296,14 @@ class _RemotePageState extends State<RemotePage> {
       switch (s) {
         case RTCIceConnectionState.RTCIceConnectionStateConnected:
         case RTCIceConnectionState.RTCIceConnectionStateCompleted:
-          _markConnected();
+          _pathUp();
           break;
         case RTCIceConnectionState.RTCIceConnectionStateFailed:
           _connectWatchdog?.cancel();
+          if (!_connected && _attempt < _maxRetries) {
+            _retry('Connection failed');
+            break;
+          }
           _setState('Connection failed (peer-to-peer NAT blocked; check TURN port 3478)');
           _ended = true;
           break;
@@ -221,10 +314,14 @@ class _RemotePageState extends State<RemotePage> {
     _pc!.onConnectionState = (s) {
       switch (s) {
         case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
-          _markConnected();
+          _pathUp();
           break;
         case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
           _connectWatchdog?.cancel();
+          if (!_connected && _attempt < _maxRetries) {
+            _retry('Connection failed');
+            break;
+          }
           _setState('Connection failed (no network path; configure a TURN server for internet use)');
           _ended = true;
           break;
@@ -294,6 +391,7 @@ class _RemotePageState extends State<RemotePage> {
             // How long frames waited in this viewer's jitter buffer: the agent caps it via the
             // playout-delay header, so this should stay in single-digit to low-double-digit ms.
             final bufferMs = emitted > lastEmitted ? ((bufferSec - lastBufferSec) * 1000 / (emitted - lastEmitted)).round() : 0;
+            if (!_connected && frames > 0 && _renderer.videoWidth > 0) _markConnected();
             lastBytes = bytes.toInt();
             lastFrames = frames.toInt();
             lastBufferSec = bufferSec;
@@ -766,6 +864,7 @@ class _RemotePageState extends State<RemotePage> {
   void _cleanup({bool notify = true}) {
     _statsTimer?.cancel();
     _connectWatchdog?.cancel();
+    _frameWatchdog?.cancel();
     _barTimer?.cancel();
     _dropPendingMove();
     if (_talking || _micStream != null) _stopVoice(notify: false);

@@ -528,7 +528,7 @@ class _ExamPageState extends State<ExamPage> {
                 child: online
                     ? ThumbBuilder(
                         id: d['id'] as int,
-                        builder: (_, img, _) => img == null ? const Center(child: CircularProgressIndicator(strokeWidth: 2)) : Image.memory(img, fit: BoxFit.cover, gaplessPlayback: true))
+                        builder: (_, img, _) => img == null ? const Center(child: CircularProgressIndicator(strokeWidth: 2)) : Image.memory(img, fit: BoxFit.cover, gaplessPlayback: true, cacheWidth: 640, filterQuality: FilterQuality.low))
                     : const Center(child: Icon(Icons.power_settings_new_rounded, color: Colors.white38)),
               ),
             ),

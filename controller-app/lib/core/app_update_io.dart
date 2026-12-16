@@ -39,25 +39,32 @@ Future<void> installWindows(String url, String sha256Hex, int size, void Functio
   }
   progress(1);
 
-  final exe = Platform.resolvedExecutable.toLowerCase();
-  final pf = [Platform.environment['ProgramFiles'], Platform.environment['ProgramFiles(x86)']]
-      .whereType<String>()
-      .map((s) => s.toLowerCase());
-  final allUsers = pf.any(exe.startsWith);
-  const common = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS';
-  if (allUsers) {
-    // Installed under Program Files: the same setup must run elevated (Windows asks once).
-    await Process.start(
-      'powershell.exe',
-      ['-NoProfile', '-WindowStyle', 'Hidden', '-Command',
-       "Start-Process -FilePath '${file.path}' -ArgumentList '$common /ALLUSERS' -Verb RunAs"],
-      mode: ProcessStartMode.detached,
-    );
-  } else {
-    await Process.start(file.path, [...common.split(' '), '/CURRENTUSER'], mode: ProcessStartMode.detached);
+  // The setup always needs administrator rights (PrivilegesRequired=admin), so start it elevated and wait until
+  // Windows has actually started it. Quitting before that hid every failure: a declined or unanswered UAC prompt
+  // (or a student account without admin rights) left the old version in place, and the next start offered the
+  // same update again. The setup closes this app itself (PrepareToInstall) and starts the new version.
+  final log = updateLogPath();
+  final args = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /ALLUSERS /LOG="$log"';
+  String q(String s) => s.replaceAll("'", "''");
+  final ps = await Process.run('powershell.exe', [
+    '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
+    "try { Start-Process -FilePath '${q(file.path)}' -ArgumentList '${q(args)}' -Verb RunAs -ErrorAction Stop; exit 0 } "
+        "catch { [Console]::Error.WriteLine(\$_.Exception.Message); exit 2 }",
+  ]);
+  if (ps.exitCode != 0) {
+    throw 'The update was not installed: Windows did not get administrator permission '
+        '(the prompt was declined, or this account is not an administrator). Ask an administrator to click '
+        '"Update now" on this PC, or install ${file.path} by hand.';
   }
-  await Future<void>.delayed(const Duration(milliseconds: 1200));
+  // Give the setup a moment to start; it then closes this app. If it is still open after that, quit anyway.
+  await Future<void>.delayed(const Duration(seconds: 4));
   exit(0);
+}
+
+/// Where the silent setup writes its log, so a failed update can be diagnosed on the PC.
+String updateLogPath() {
+  // The user's temp folder: always writable, and the elevated setup runs as the same user.
+  return '${Directory.systemTemp.path}\\URDMS-update.log';
 }
 
 Future<void> openExternal(String url) async {

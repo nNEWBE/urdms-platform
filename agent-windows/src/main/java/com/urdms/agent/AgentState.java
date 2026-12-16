@@ -38,7 +38,9 @@ public final class AgentState {
             String last = null;
             while (true) {
                 String s = conn.isRevoked() ? "rejected" : conn.isConnected() ? "connected" : "disconnected";
-                if (!s.equals(last)) {
+                // Another process (an old agent exiting, a re-pair) may have deleted the file: put it back,
+                // otherwise Device mode shows this running agent as stopped/offline.
+                if (!s.equals(last) || !Files.exists(file())) {
                     write(s);
                     last = s;
                 }

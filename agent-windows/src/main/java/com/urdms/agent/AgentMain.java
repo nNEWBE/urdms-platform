@@ -9,6 +9,7 @@ import javax.swing.*;
  *   java -jar urdms-agent.jar                       (pairs interactively on first run, then connects)
  *   java -jar urdms-agent.jar --pair URL CODE       (non-interactive pairing for scripted lab deployment)
  *   java -jar urdms-agent.jar --unpair              (forget server and token)
+ *   java -jar urdms-agent.jar --broadcast-send URL ID   (share this screen with lab PCs; key on stdin)
  */
 public final class AgentMain {
     private AgentMain() {}
@@ -29,8 +30,41 @@ public final class AgentMain {
                 System.exit(1);
                 return;
             }
+            // An agent from before (another pairing, an older build, a leftover process) still holds the single
+            // instance lock and the old token, so the PC would show offline. Retire it; Device mode starts a fresh one.
+            stopTrayFallback();
+            AgentState.clear();
             System.out.println("Paired as device " + c.deviceId + ". Config: " + AgentConfig.file());
             if (args.length < 4 || !args[3].equals("--run")) return;
+        }
+        if (args.length >= 1 && args[0].equals("--enroll")) {
+            // --enroll [URL] [--run]: find the server on the LAN (or use URL), ask to join and wait for an admin to approve.
+            // Device mode in the console app runs this and shows the printed lines.
+            String url = args.length >= 2 && !args[1].startsWith("--") ? args[1] : null;
+            AgentConfig c;
+            try {
+                System.out.println("Looking for a URDMS server...");
+                c = LanEnroll.discoverAndEnroll(url, 15 * 60_000L);
+            } catch (Exception e) {
+                System.err.println("Enrollment failed: " + (e.getMessage() == null ? "unknown error" : e.getMessage()));
+                System.exit(1);
+                return;
+            }
+            stopTrayFallback();
+            AgentState.clear();
+            System.out.println("Paired as device " + c.deviceId + ". Config: " + AgentConfig.file());
+            if (!args[args.length - 1].equals("--run")) return;
+        }
+        if (args.length >= 3 && args[0].equals("--broadcast-send")) {
+            // Run by the console app when an admin shares their screen with the lab (see BroadcastSender).
+            BroadcastSender.main(args);
+            return;
+        }
+        if (args.length >= 2 && args[0].equals("--discover")) {
+            String s = LanEnroll.findServer(Integer.parseInt(args[1]));
+            if (s == null) { System.exit(1); return; }
+            System.out.println(s);
+            return;
         }
         if (args.length >= 2 && args[0].equals("--uninstall-protected")) {
             int rc = AppLockGuard.runInteractiveProtectedUninstall(args[1]);
@@ -156,8 +190,22 @@ public final class AgentMain {
 
         // Auto-start at logon and Device mode in the console can both launch the agent: keep one.
         if (!holdInstanceLock()) {
-            Log.info("Another URDMS agent is already running on this PC - exiting.");
-            return;
+            // A healthy agent keeps the PC; a leftover one (old pairing, rejected, no state file) must not block
+            // the new pairing, otherwise the PC stays offline although it is paired.
+            if (incumbentHealthy()) {
+                Log.info("Another URDMS agent is already running on this PC - exiting.");
+                System.exit(0); // the tray/Swing threads would otherwise keep this idle JVM alive for ever
+                return;
+            }
+            Log.warn("A stale agent holds this PC - replacing it");
+            stopTrayFallback();
+            AgentState.clear();
+            Thread.sleep(1500);
+            if (!holdInstanceLock()) {
+                Log.warn("Could not replace the other agent - exiting.");
+                System.exit(0);
+                return;
+            }
         }
         if (TamperGuard.isProtectedLocal()) {
             TamperGuard.hardenCurrentProcess();
@@ -179,6 +227,20 @@ public final class AgentMain {
         conn.start();
         Thread.ofPlatform().daemon().name("urdms-webrtc-warmup").start(RemoteSession::prewarm);
         Thread.currentThread().join();
+    }
+
+    /** The agent that holds the instance lock is alive and in a working state (per its state file). */
+    private static boolean incumbentHealthy() {
+        try {
+            java.util.Properties p = new java.util.Properties();
+            try (java.io.Reader r = java.nio.file.Files.newBufferedReader(AgentState.file())) { p.load(r); }
+            long pid = Long.parseLong(p.getProperty("pid", "0").trim());
+            String st = p.getProperty("state", "");
+            boolean alive = ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false);
+            return alive && !st.equals("rejected");
+        } catch (Exception e) {
+            return false; // no readable state file: not a healthy, current agent
+        }
     }
 
     /** Held until this JVM exits (kept in a static so it is never garbage-collected and released). */
@@ -263,7 +325,27 @@ public final class AgentMain {
         }
     }
 
+    /**
+     * ProcessHandle often cannot read the command line of a process started in another session or by the
+     * task scheduler, so look the agents up through WMI as well and end them with taskkill.
+     */
+    private static void stopOtherAgentsByWmi() {
+        try {
+            String self = String.valueOf(ProcessHandle.current().pid());
+            String ps = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*urdms-agent.jar*'"
+                    + " -and $_.CommandLine -notmatch '--control|WatchdogService|--pair|--unpair' -and $_.ProcessId -ne " + self
+                    + " } | ForEach-Object { taskkill /F /PID $_.ProcessId | Out-Null }";
+            Process p = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-Command", ps)
+                    .redirectErrorStream(true).start();
+            p.getInputStream().readAllBytes();
+            p.waitFor(15, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            Log.warn("WMI agent lookup failed: " + e.getMessage());
+        }
+    }
+
     private static void stopTrayFallback() {
+        stopOtherAgentsByWmi();
         long self = ProcessHandle.current().pid();
         ProcessHandle.allProcesses().forEach(ph -> {
             if (ph.pid() == self) return;

@@ -185,10 +185,10 @@ ThemeData buildTheme(Brightness b) {
     hoverColor: onSurface.withValues(alpha: 0.045),
     focusColor: focusRing.withValues(alpha: 0.12),
     pageTransitionsTheme: const PageTransitionsTheme(builders: {
-      TargetPlatform.android: FadeForwardsPageTransitionsBuilder(),
+      TargetPlatform.android: QuickFadePageTransitionsBuilder(),
       TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
-      TargetPlatform.windows: FadeForwardsPageTransitionsBuilder(),
-      TargetPlatform.linux: FadeForwardsPageTransitionsBuilder(),
+      TargetPlatform.windows: QuickFadePageTransitionsBuilder(),
+      TargetPlatform.linux: QuickFadePageTransitionsBuilder(),
       TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
     }),
     appBarTheme: AppBarTheme(
@@ -472,7 +472,8 @@ class _LiftState extends State<Lift> {
             borderRadius: widget.radius,
             boxShadow: _hover ? elevation(context.isDark, level: 1.2) : const [],
           ),
-          child: widget.child,
+          // Own layer: hover/press only moves the shadow, it must not repaint the card (a live thumbnail).
+          child: RepaintBoundary(child: widget.child),
         ),
       ),
     );
@@ -515,7 +516,8 @@ class _PulseDotState extends State<PulseDot> with SingleTickerProviderStateMixin
   @override
   Widget build(BuildContext context) {
     final s = widget.size;
-    return SizedBox(
+    // Own layer: a repeating animation must only repaint its dot, never the page around it.
+    return RepaintBoundary(child: SizedBox(
       width: s * 2.2,
       height: s * 2.2,
       child: Stack(alignment: Alignment.center, children: [
@@ -535,7 +537,7 @@ class _PulseDotState extends State<PulseDot> with SingleTickerProviderStateMixin
           decoration: BoxDecoration(shape: BoxShape.circle, color: widget.color),
         ),
       ]),
-    );
+    ));
   }
 }
 
@@ -564,7 +566,7 @@ class _SkeletonState extends State<Skeleton> with SingleTickerProviderStateMixin
     final dk = widget.onDark || context.isDark;
     final base = widget.onDark ? const Color(0xFF16161A) : context.cs.surfaceContainer;
     final hi = dk ? const Color(0xFF2C2C33) : const Color(0xFFF7F7F8);
-    return AnimatedBuilder(
+    return RepaintBoundary(child: AnimatedBuilder(
       animation: _c,
       builder: (_, _) => Container(
         width: widget.width,
@@ -578,7 +580,7 @@ class _SkeletonState extends State<Skeleton> with SingleTickerProviderStateMixin
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -627,4 +629,26 @@ class AnimatedCount extends StatelessWidget {
         curve: kEase,
         builder: (_, v, _) => Text('$v', style: style),
       );
+}
+
+
+/// A short plain fade between screens. The stock Material transition slides and scales two full-window pages
+/// through offscreen layers at once, which stutters on desktop when the page underneath is busy (live thumbnails).
+class QuickFadePageTransitionsBuilder extends PageTransitionsBuilder {
+  const QuickFadePageTransitionsBuilder();
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 150);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 120);
+
+  @override
+  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context, Animation<double> animation,
+      Animation<double> secondaryAnimation, Widget child) {
+    return FadeTransition(
+      opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+      child: child,
+    );
+  }
 }

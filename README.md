@@ -53,6 +53,16 @@ For a silent rollout:
 .\install-autostart.cmd        # elevated prompt: start at every logon with admin rights (needed for winget)
 ```
 
+### Local network (no internet, no pairing codes)
+
+1. On the teacher's PC open the Windows console and choose **Start a server on this PC** on the sign-in screen. It runs the bundled server and signs you in.
+2. On each lab PC open the console, choose **Use this PC as a managed device**, then **Ask to join**. (Or run `java -jar urdms-agent.jar --enroll`; with no address it finds the server itself.)
+3. The PC appears under **Lab Monitor → "PCs want to join"**. Approve it into a lab. It then shows in the list like any paired PC, and exam mode, remote control, files and folders all work.
+
+**Ethernet only, no internet and no router.** This works too. With a plain switch, Windows gives each PC a 169.254.x.x address, and discovery, joining, remote control, files and exam mode all use those addresses. If the server PC comes back with a different address, each agent finds it again by its beacon within about a minute. It only reconnects to a server that confirms it knows that PC. Two things do need internet: installing software from the winget catalog, and app updates from the website.
+
+The server sends a UDP broadcast on port **47808** every 2 seconds (plus mDNS), and consoles and agents listen for it. Allow UDP 47808 and TCP 8080 through the firewall on the server PC. Joining is only accepted from private/LAN addresses and always needs an admin's approval. The 6-digit code still works.
+
 ### Windows console app (one app for both roles)
 
 The Windows console can also be a managed device. The agent is a Java program

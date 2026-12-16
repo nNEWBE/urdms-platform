@@ -23,16 +23,19 @@ class Api extends ChangeNotifier {
   String? role;
 
   bool get loggedIn => token != null;
-  bool get isAdmin => role == 'ADMIN';
+  /// Admin or super admin: every admin page. Only a super admin may manage admin accounts ([isSuperAdmin]).
+  bool get isAdmin => role == 'ADMIN' || role == 'SUPER_ADMIN';
+  bool get isSuperAdmin => role == 'SUPER_ADMIN';
 
-  /// Admin or operator: may control PCs and run commands.
-  bool get isOperator => role == 'ADMIN' || role == 'OPERATOR';
+  /// Admin (or super admin) or operator: may control PCs and run commands.
+  bool get isOperator => isAdmin || role == 'OPERATOR';
 
   /// Admin, operator or viewer: sees every PC. A client (USER) sees only the PCs assigned to them.
   bool get isStaff => loggedIn && role != 'USER';
   bool get isClient => role == 'USER';
 
   static String roleLabel(String? r) => switch (r) {
+        'SUPER_ADMIN' => 'Super admin',
         'ADMIN' => 'Admin',
         'OPERATOR' => 'Operator',
         'VIEWER' => 'Viewer',

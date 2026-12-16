@@ -160,6 +160,7 @@ public class AdminController {
         u.username = r.username().trim();
         u.passwordHash = encoder.encode(r.password());
         u.role = r.role() == null ? Role.VIEWER : r.role();
+        requireSuperAdminFor(u.role);
         users.save(u);
         audit.log(Current.name(), "USER_CREATED", u.username, u.role.name());
         return userView(u, devices.findAll());
@@ -170,9 +171,12 @@ public class AdminController {
     @PreAuthorize("hasRole('ADMIN')")
     public Map<String, Object> updateUser(@PathVariable long id, @RequestBody @Validated UserUpdate r) {
         UserAccount u = users.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+        // Editing an admin-level account at all (role or password) is reserved for super admins, except your own password.
+        if (!u.username.equals(Current.name())) requireSuperAdminFor(u.role);
         if (r.role() != null && r.role() != u.role) {
-            if (u.role == Role.ADMIN && users.findAll().stream().filter(x -> x.role == Role.ADMIN).count() <= 1)
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "There must be at least one admin");
+            requireSuperAdminFor(r.role());
+            if (u.role == Role.SUPER_ADMIN && users.findAll().stream().filter(x -> x.role == Role.SUPER_ADMIN).count() <= 1)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "There must be at least one super admin");
             if (u.username.equals(Current.name())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot change your own role");
             u.role = r.role();
             if (u.role != Role.USER) clearOwnership(u.username); // only clients own PCs
@@ -217,10 +221,21 @@ public class AdminController {
     public Map<String, String> delUser(@PathVariable long id) {
         UserAccount u = users.findById(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         if (u.username.equals(Current.name())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot delete yourself");
+        requireSuperAdminFor(u.role);
+        if (u.role == Role.SUPER_ADMIN && users.findAll().stream().filter(x -> x.role == Role.SUPER_ADMIN).count() <= 1)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "There must be at least one super admin");
         users.delete(u);
         clearOwnership(u.username);
         audit.log(Current.name(), "USER_DELETED", u.username, null);
         return Map.of("status", "ok");
+    }
+
+    /** ADMIN and SUPER_ADMIN accounts can only be created, changed or deleted by a super admin. */
+    private static void requireSuperAdminFor(Role target) {
+        if (target == null || !target.isAdminLevel()) return;
+        var me = Current.user();
+        if (me == null || !me.atLeast(Role.SUPER_ADMIN))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only a super admin can manage admin accounts");
     }
 
     private void clearOwnership(String username) {

@@ -60,19 +60,40 @@ public final class Pairing {
 
     /** Interactive pairing dialog. Returns null if the user cancels. */
     public static AgentConfig dialog() {
-        String guess = discover(2500);
+        String guess = LanEnroll.findServer(3000);
         JTextField server = new JTextField(guess != null ? guess : "http://", 28);
         JTextField code = new JTextField(8);
         JPanel p = new JPanel(new GridLayout(0, 1, 4, 4));
         p.add(new JLabel("This PC is not yet registered with the lab server."));
         p.add(new JLabel("Server address" + (guess != null ? " (found on the LAN):" : ":")));
         p.add(server);
-        p.add(new JLabel("6-digit pairing code from the admin console:"));
+        p.add(new JLabel("Pairing code from the admin console (6 digits), or leave it empty and ask to join:"));
         p.add(code);
+        Object[] options = {"Pair with code", "Ask to join", "Cancel"};
         while (true) {
-            int r = JOptionPane.showConfirmDialog(null, p, "URDMS Agent - Pair this PC",
-                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
-            if (r != JOptionPane.OK_OPTION) return null;
+            int r = JOptionPane.showOptionDialog(null, p, "URDMS Agent - Pair this PC",
+                    JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, options, options[guess != null ? 1 : 0]);
+            if (r != 0 && r != 1) return null;
+            if (r == 1) {
+                try {
+                    JOptionPane pane = new JOptionPane("Waiting for an admin to approve this PC in the console...\nKeep this window open.",
+                            JOptionPane.INFORMATION_MESSAGE, JOptionPane.DEFAULT_OPTION, null, new Object[]{"Cancel"});
+                    JDialog wait = pane.createDialog("URDMS Agent - Waiting for approval");
+                    wait.setModal(false);
+                    wait.setVisible(true);
+                    try {
+                        AgentConfig c = LanEnroll.enroll(server.getText(), 15 * 60_000L, () -> !wait.isVisible());
+                        wait.dispose();
+                        JOptionPane.showMessageDialog(null, "Approved. Device ID: " + c.deviceId);
+                        return c;
+                    } finally {
+                        wait.dispose();
+                    }
+                } catch (Exception e) {
+                    JOptionPane.showMessageDialog(null, "Could not join: " + e.getMessage(), "URDMS", JOptionPane.ERROR_MESSAGE);
+                    continue;
+                }
+            }
             if (!code.getText().trim().matches("\\d{6}")) {
                 JOptionPane.showMessageDialog(null, "The pairing code must be 6 digits.");
                 continue;

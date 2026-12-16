@@ -35,13 +35,52 @@ public class DataInitializer implements ApplicationRunner {
     }
 
     /** Keeps Hibernate's enum check constraint synced with {@link Role} when new roles are added on upgraded DBs. */
-    private void syncRoleConstraint() {
+    public void syncRoleConstraint() {
+        // H2 databases made by Hibernate 6 store the role as a native ENUM of the roles that existed then, which
+        // rejects new roles such as SUPER_ADMIN (the server would fail to start on upgrade). Widen it to VARCHAR;
+        // the CHECK constraint below keeps the allowed values. One of these two statements fits H2, the other Postgres.
+        for (String sql : new String[]{
+                "ALTER TABLE admin_users ALTER COLUMN role SET DATA TYPE VARCHAR(32)",
+                "ALTER TABLE admin_users ALTER COLUMN role TYPE VARCHAR(32) USING role::text"}) {
+            try {
+                if (roleColumnIsEnum()) jdbc.execute(sql);
+            } catch (Exception e) {
+                log.debug("Role column change skipped ({}): {}", sql, e.getMessage());
+            }
+        }
         try {
             String allowed = Arrays.stream(Role.values()).map(r -> "'" + r.name() + "'").collect(Collectors.joining(", "));
             jdbc.execute("ALTER TABLE admin_users DROP CONSTRAINT IF EXISTS admin_users_role_check");
             jdbc.execute("ALTER TABLE admin_users ADD CONSTRAINT admin_users_role_check CHECK (role IN (" + allowed + "))");
         } catch (Exception e) {
             log.debug("Skipping role constraint sync: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Upgrade path: installs from before SUPER_ADMIN existed have no super admin, and only a super admin can create
+     * admins. Promote the seeded 'admin' account (or, if it was renamed or removed, the oldest ADMIN) so someone can.
+     */
+    public void promoteSuperAdmin() {
+        java.util.List<UserAccount> all = users.findAll();
+        if (all.stream().anyMatch(u -> u.role == Role.SUPER_ADMIN)) return;
+        all.stream().filter(u -> u.role == Role.ADMIN)
+                .min(java.util.Comparator.comparing((UserAccount u) -> !"admin".equalsIgnoreCase(u.username))
+                        .thenComparing(u -> u.id))
+                .ifPresent(u -> {
+                    u.role = Role.SUPER_ADMIN;
+                    users.save(u);
+                    log.warn("Upgraded admin account '{}' to SUPER_ADMIN (only super admins can manage admin accounts).", u.username);
+                });
+    }
+
+    private boolean roleColumnIsEnum() {
+        try {
+            String t = jdbc.queryForObject("SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE UPPER(TABLE_NAME) = 'ADMIN_USERS'"
+                    + " AND UPPER(COLUMN_NAME) = 'ROLE'", String.class);
+            return t != null && (t.toUpperCase().contains("ENUM") || t.equalsIgnoreCase("USER-DEFINED"));
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -71,10 +110,11 @@ public class DataInitializer implements ApplicationRunner {
             UserAccount u = new UserAccount();
             u.username = "admin";
             u.passwordHash = encoder.encode(System.getenv().getOrDefault("URDMS_ADMIN_PASSWORD", "admin123"));
-            u.role = Role.ADMIN;
+            u.role = Role.SUPER_ADMIN;
             users.save(u);
-            log.warn("Created default admin account 'admin'. CHANGE THE PASSWORD after first login.");
+            log.warn("Created default super admin account 'admin'. CHANGE THE PASSWORD after first login.");
         }
+        promoteSuperAdmin();
         seedLabs();
         if (catalog.count() == 0) {
             String[][] items = {

@@ -259,6 +259,24 @@ public final class ExamMode {
         }
     }
 
+    /** The exe that opens https links for this user (e.g. chrome.exe), or "" if it cannot be determined. */
+    static String defaultBrowserExe() {
+        try {
+            String progId = Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER,
+                    "Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice", "ProgId");
+            String cmd = Advapi32Util.registryGetStringValue(WinReg.HKEY_CLASSES_ROOT, progId + "\\shell\\open\\command", "");
+            cmd = cmd.trim();
+            String exe = cmd.startsWith("\"") ? cmd.substring(1, Math.max(1, cmd.indexOf('"', 1))) : cmd.split("\\s+")[0];
+            int sl = Math.max(exe.lastIndexOf('\\'), exe.lastIndexOf('/'));
+            exe = exe.substring(sl + 1).toLowerCase(Locale.ROOT);
+            if (exe.endsWith(".exe") && !exe.equals("launchwinapp.exe")) return exe;
+            if (progId.toLowerCase(Locale.ROOT).startsWith("msedge") || exe.equals("launchwinapp.exe")) return "msedge.exe";
+        } catch (Throwable t) {
+            Log.warn("Default browser lookup failed: " + t.getMessage());
+        }
+        return "msedge.exe"; // Windows' fallback handler for links
+    }
+
     static String resolveExe(String name) {
         if (name.contains("\\") || name.contains("/")) return name;
         String n = name.toLowerCase(Locale.ROOT).endsWith(".exe") ? name : name + ".exe";

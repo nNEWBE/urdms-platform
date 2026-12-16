@@ -20,7 +20,7 @@ import java.util.function.Consumer;
  * console shows this PC; every 2 s with an older server that never asks); dispatches commands and signaling.
  */
 public final class ServerConnection {
-    public static final String VERSION = "1.2.14";
+    public static final String VERSION = "1.3.0";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final AgentConfig cfg;
@@ -35,6 +35,9 @@ public final class ServerConnection {
     private volatile boolean connected;
     private volatile boolean revoked;
     private int backoff = 1;
+    /** Failed attempts in a row; after a few, a LAN server is looked for again (its address may have changed). */
+    private volatile int failures;
+    private volatile long lastRediscoverAt;
     /** Bumped for every connection attempt; callbacks of an attempt that was superseded are ignored. */
     private final java.util.concurrent.atomic.AtomicInteger generation = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicBoolean reconnectPending = new java.util.concurrent.atomic.AtomicBoolean();
@@ -115,6 +118,7 @@ public final class ServerConnection {
                     connected = true;
                     lastTrafficAt = System.currentTimeMillis();
                     backoff = 1;
+                    failures = 0;
                     thumbIntervalMs = 2000; // until the server says otherwise (an older server never does)
                     statusListener.accept("Connected to " + cfg.serverUrl);
                     Log.info("Connected to " + cfg.serverUrl);
@@ -153,8 +157,11 @@ public final class ServerConnection {
                             && (reason.contains("invalid device token") || reason.contains("revoked"));
                     if (rejected) {
                         revoked = true;
-                        statusListener.accept("Rejected by server: " + reason + ". Re-pair this PC.");
+                        statusListener.accept("Removed by an administrator - unpairing this PC");
                         Log.warn("Server rejected this device: " + reason);
+                        Thread.ofPlatform().daemon().name("urdms-unpair").start(() -> {
+                            if (!RevokedUnpair.run(cfg)) { revoked = false; scheduleReconnect(); }
+                        });
                         return;
                     }
                     statusListener.accept("Disconnected - retrying in " + backoff + "s");
@@ -176,6 +183,19 @@ public final class ServerConnection {
 
     private void scheduleReconnect() {
         if (!reconnectPending.compareAndSet(false, true)) return; // one pending retry is enough
+        failures++;
+        if (failures >= 3 && System.currentTimeMillis() - lastRediscoverAt > 30_000 && LanMove.isLanServer(cfg.serverUrl)) {
+            lastRediscoverAt = System.currentTimeMillis();
+            timers.execute(() -> {
+                String moved = LanMove.find(cfg);
+                if (moved != null) {
+                    Log.info("The lab server moved to " + moved + " - reconnecting there");
+                    cfg.serverUrl = moved;
+                    try { cfg.save(); } catch (Exception e) { Log.warn("Could not save the new server address: " + e.getMessage()); }
+                    backoff = 1;
+                }
+            });
+        }
         int delay = backoff;
         backoff = Math.min(backoff * 2, 30);
         timers.schedule(this::connect, delay, TimeUnit.SECONDS);
@@ -271,6 +291,8 @@ public final class ServerConnection {
                 // Someone just started looking: send a fresh picture now rather than at the next tick.
                 if (before <= 0 && thumbIntervalMs > 0) { lastThumbAt = 0; timers.execute(this::thumbnail); }
             }
+            case "broadcast_start" -> BroadcastViewer.start(cfg, m);
+            case "broadcast_stop" -> BroadcastViewer.stop(m.path("id").asText());
             case "notice" -> noticeListener.accept(m);
             case "requests" -> requestsListener.accept(m.path("items"));
             default -> { }

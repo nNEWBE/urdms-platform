@@ -33,6 +33,7 @@ public class JwtFilter extends OncePerRequestFilter {
                 if (p.atLeast(Role.VIEWER)) auth.add(new SimpleGrantedAuthority("ROLE_VIEWER"));
                 if (p.atLeast(Role.OPERATOR)) auth.add(new SimpleGrantedAuthority("ROLE_OPERATOR"));
                 if (p.atLeast(Role.ADMIN)) auth.add(new SimpleGrantedAuthority("ROLE_ADMIN"));
+                if (p.atLeast(Role.SUPER_ADMIN)) auth.add(new SimpleGrantedAuthority("ROLE_SUPER_ADMIN"));
                 SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(p, null, auth));
             }
         }

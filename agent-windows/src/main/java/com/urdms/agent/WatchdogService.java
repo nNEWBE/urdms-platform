@@ -337,6 +337,16 @@ public final class WatchdogService {
                         updateNow.set(true);
                         out.println("OK");
                     }
+                    case "REVOKED_UNPAIR" -> {
+                        // The admin removed this device. No password: the server itself must confirm it.
+                        AgentConfig cfg = AgentConfig.load();
+                        if (cfg.isPaired() && serverSaysRevoked(cfg)) {
+                            executeAuthorizedControl("UNPAIR", cfg);
+                            out.println("OK");
+                        } else {
+                            out.println("DENIED:Server has not revoked this device");
+                        }
+                    }
                     case "RESYNC_LOCKS" -> {
                         AppLockGuard.reconcileLocks();
                         syncNow.set(true);
@@ -439,6 +449,21 @@ public final class WatchdogService {
         }
     }
 
+    /** True only when the server answers 401 to this device's token, i.e. an admin removed the device. */
+    static boolean serverSaysRevoked(AgentConfig cfg) {
+        try {
+            String base = cfg.serverUrl.trim().replaceAll("/+$", "");
+            HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+            HttpResponse<String> res = http.send(HttpRequest.newBuilder(URI.create(base + "/api/agents/tamper-config"))
+                    .timeout(Duration.ofSeconds(8))
+                    .header("Authorization", "Bearer " + cfg.token)
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            return res.statusCode() == 401;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static void syncFromServer(AgentConfig cfg) {
         if (cfg == null || !cfg.isPaired()) return;
         try {
@@ -448,6 +473,12 @@ public final class WatchdogService {
                     .timeout(Duration.ofSeconds(6))
                     .header("Authorization", "Bearer " + cfg.token)
                     .GET().build(), HttpResponse.BodyHandlers.ofString());
+            if (res.statusCode() == 401) {
+                // Backstop for the agent's own immediate unpair: the admin removed this device.
+                Log.warn("Server no longer knows this device - unpairing");
+                executeAuthorizedControl("UNPAIR", cfg);
+                return;
+            }
             if (res.statusCode() == 200) {
                 JsonNode j = JSON.readTree(res.body());
                 boolean prot = j.path("tamperProtected").asBoolean(false);

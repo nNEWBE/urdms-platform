@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/agent_bridge.dart';
 import '../core/api.dart';
+import '../core/lan.dart';
 import 'kit.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -36,11 +37,42 @@ class _DeviceModePageState extends State<DeviceModePage> {
   final _code = TextEditingController();
   final _lab = TextEditingController(text: 'Lab 1');
   bool _busy = false;
+  bool _joining = false;
   bool _fwOk = true;
+  List<LanServer> _found = const [];
+  bool _scanning = false;
+
+  Future<void> _scan() async {
+    setState(() => _scanning = true);
+    final r = await Lan.scan();
+    if (!mounted) return;
+    setState(() {
+      _found = r;
+      _scanning = false;
+      if (_server.text.trim().isEmpty && r.isNotEmpty) _server.text = r.first.url;
+    });
+  }
+
+  /// No code: ask the server on the LAN to enroll this PC and wait for an admin to approve it in the console.
+  Future<void> _join() async {
+    setState(() {
+      _busy = true;
+      _joining = true;
+    });
+    final r = await guard(context, () => AgentBridge.enroll(_server.text.trim().isEmpty ? null : _server.text.trim()),
+        success: 'Approved. This PC is now a managed device.');
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _joining = false;
+      if (r != null) _s = r;
+    });
+  }
 
   @override
   void initState() {
     super.initState();
+    _scan();
     AgentBridge.firewallAllowed().then((ok) {
       if (mounted) setState(() => _fwOk = ok);
     });
@@ -53,6 +85,7 @@ class _DeviceModePageState extends State<DeviceModePage> {
 
   @override
   void dispose() {
+    if (_joining) AgentBridge.cancelEnroll();
     _sub?.cancel();
     _server.dispose();
     _code.dispose();
@@ -197,6 +230,40 @@ class _DeviceModePageState extends State<DeviceModePage> {
       ]),
       const SizedBox(height: 12),
       if (!s.paired) ...[
+        AppCard(
+          title: 'Join over the local network',
+          description: 'No code needed. This PC finds the server on your network and asks to join; an admin approves it in the console.',
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (_scanning && _found.isEmpty)
+              Text('Looking for servers on this network...', style: context.tt.bodySmall)
+            else if (_found.isEmpty)
+              Text('No server found yet. Check that this PC and the server are on the same network, or enter the address below.',
+                  style: context.tt.bodySmall)
+            else
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final f in _found)
+                  ChoiceChip(
+                    avatar: const Icon(Icons.lan_rounded, size: 16),
+                    label: Text('${f.name} · ${f.url.replaceFirst('http://', '')}'),
+                    selected: _server.text == f.url,
+                    onSelected: _busy ? null : (_) => setState(() => _server.text = f.url),
+                  ),
+              ]),
+            const SizedBox(height: 12),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              if (_joining)
+                Expanded(child: Text('Waiting for an admin to approve this PC...', style: context.tt.bodySmall))
+              else
+                AppButton('Search again', variant: BtnVariant.ghost, onPressed: _busy || _scanning ? null : _scan),
+              const SizedBox(width: 8),
+              if (_joining)
+                AppButton('Cancel', variant: BtnVariant.outline, onPressed: AgentBridge.cancelEnroll)
+              else
+                AppButton('Ask to join', icon: Icons.login_rounded, busy: _busy, onPressed: _busy ? null : _join),
+            ]),
+          ]),
+        ),
+        const SizedBox(height: 12),
         if (Api.I.loggedIn && Api.I.isAdmin) ...[
           AppCard(
             title: 'Pair with this server',

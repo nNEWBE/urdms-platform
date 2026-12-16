@@ -53,6 +53,10 @@ public final class RemoteSession {
     private RTCDataChannel input;
     private RTCDataChannel mouse;
     private boolean fineTimer;
+    // Capture recovery: a screen source that never delivers a frame shows the viewer a black picture.
+    private volatile long connectedAt;
+    private int stallTicks, captureRestarts;
+    private long mainSourceId = -1, firstScreenId = -1;
     private volatile StreamStats.Snapshot lastStats;
     private int statsReports;
     /** Set once the connection path is known and the bitrate profile chosen for it. */
@@ -137,6 +141,17 @@ public final class RemoteSession {
             }
         }
 
+        // Connection set-up time. A PC with Docker/WSL/VPN adapters offers many candidates, and across the
+        // internet most pairs are dead ends; libwebrtc tests one pair every 50 ms, so the working (relay) pair
+        // could wait seconds behind them. Test pairs 5x faster and the most likely pairs first. Link-local
+        // networks stay on: a lab cabled to a plain switch with no router gives every PC a 169.254.x.x address.
+        try {
+            cfg.iceCheckMinInterval = 10;
+            cfg.prioritizeMostLikelyIceCandidatePairs = true;
+        } catch (Throwable t) {
+            Log.warn("Could not tune ICE: " + t.getMessage());
+        }
+
         pc = factory().createPeerConnection(cfg, new PeerConnectionObserver() {
             @Override
             public void onIceCandidate(RTCIceCandidate c) {
@@ -147,6 +162,7 @@ public final class RemoteSession {
             public void onConnectionChange(RTCPeerConnectionState state) {
                 Log.info("Session " + id + " state " + state);
                 if (state == RTCPeerConnectionState.CONNECTED && !closed) {
+                    connectedAt = System.currentTimeMillis();
                     try { clipboardPoller.execute(RemoteSession.this::checkPath); } catch (Exception ignored) { }
                 }
                 if (state == RTCPeerConnectionState.FAILED || state == RTCPeerConnectionState.CLOSED) close(true);
@@ -171,6 +187,8 @@ public final class RemoteSession {
             List<DesktopSource> screens = capturer.getDesktopSources();
             capturer.dispose();
             long sourceId = screens.size() == 1 ? screens.get(0).id : -1;
+            mainSourceId = sourceId;
+            firstScreenId = screens.isEmpty() ? -1 : screens.get(0).id;
             VideoTuning.acquireFineTimer();
             fineTimer = true;
             source = new VideoDesktopSource();
@@ -290,6 +308,7 @@ public final class RemoteSession {
                 StreamStats.Snapshot prev = lastStats;
                 lastStats = now;
                 if (prev == null) return;
+                checkCaptureStall(now);
                 Map<String, Object> d = StreamStats.delta(prev, now);
                 if (++statsReports % 10 == 1) Log.info("Session " + id + ": " + StreamStats.line(d));
                 Map<String, Object> m = new HashMap<>(d);
@@ -300,6 +319,30 @@ public final class RemoteSession {
             Log.warn("stats failed: " + e.getMessage());
         }
     }
+
+    /**
+     * Connected for a few seconds yet not one frame was encoded: the capture source came up dead (display
+     * switching, a locked or disconnected session, a driver hiccup). Restart it, then try the first monitor
+     * alone instead of the whole virtual desktop, so the viewer gets a picture instead of black.
+     */
+    private void checkCaptureStall(StreamStats.Snapshot now) {
+        if (!"screen".equals(mode) || source == null || connectedAt == 0 || closed) return;
+        if (now.encoded() > 0) { stallTicks = 0; return; }
+        if (System.currentTimeMillis() - connectedAt < 4000) return;
+        if (++stallTicks < 2 || captureRestarts >= 4) return;
+        stallTicks = 0;
+        captureRestarts++;
+        long srcId = captureRestarts % 2 == 0 ? mainSourceId : firstScreenId;
+        Log.warn("Session " + id + ": no video frames after connecting - restarting screen capture (source " + srcId + ", attempt " + captureRestarts + ")");
+        try {
+            source.stop();
+            source.setSourceId(srcId, false);
+            source.start();
+        } catch (Throwable t) {
+            Log.warn("Capture restart failed: " + t.getMessage());
+        }
+    }
+
 
     private RTCDataChannelObserver observer(RTCDataChannel ch) {
         return new RTCDataChannelObserver() {

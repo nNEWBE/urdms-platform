@@ -33,7 +33,7 @@ public class SecurityConfig {
                 // A client (USER) may only reach their own account and their own PCs; every other endpoint is staff-only.
                 // The device endpoints below filter by ownership inside the controller.
                 .requestMatchers("/api/me", "/api/me/**", "/api/ice", "/api/devices", "/api/devices/*", "/api/devices/*/thumbnail",
-                        "/api/share/config", "/api/share/relay/**", "/api/share/log", "/api/class/**")
+                        "/api/share/config", "/api/share/relay/**", "/api/share/log", "/api/class/**", "/api/broadcast")
                     .authenticated()
                 .requestMatchers("/api/**").hasRole("VIEWER")
                 // WebSockets authenticate with a token in the handshake (see ws package); static files are public.

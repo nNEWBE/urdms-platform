@@ -47,9 +47,16 @@ class AppUpdater extends ChangeNotifier {
 
   bool get canInstallHere => !kIsWeb && (impl.canInstallInPlace || defaultTargetPlatform == TargetPlatform.android);
 
-  void start() {
+  /// The version the last "Update now" tried to install. If this build is still older than that on the next
+  /// start, the install did not finish (UAC declined, setup aborted), so say so instead of silently re-offering it.
+  String? _attempted;
+
+  Future<void> start() async {
     _timer ??= Timer.periodic(const Duration(hours: 3), (_) => check());
-    check();
+    try {
+      _attempted = (await SharedPreferences.getInstance()).getString('update_attempted');
+    } catch (_) {}
+    await check();
   }
 
   static int _cmp(String a, String b) {
@@ -99,6 +106,11 @@ class AppUpdater extends ChangeNotifier {
       sha256: (entry['sha256'] ?? '').toString(),
       size: (entry['size'] as num?)?.toInt() ?? 0,
     );
+    if (_attempted == version && error == null && impl.canInstallInPlace) {
+      final log = impl.updateLogPath();
+      error = 'The last update to $version did not finish, so this PC is still on $kAppVersion. '
+          'Try again and accept the administrator prompt${log.isEmpty ? '' : ' (setup log: $log)'}.';
+    }
     notifyListeners();
   }
 
@@ -111,6 +123,8 @@ class AppUpdater extends ChangeNotifier {
     notifyListeners();
     try {
       if (impl.canInstallInPlace) {
+        _attempted = r.version;
+        await (await SharedPreferences.getInstance()).setString('update_attempted', r.version);
         await impl.installWindows(r.url, r.sha256, r.size, (p) {
           progress = p;
           notifyListeners();

@@ -55,6 +55,30 @@ class Live extends ChangeNotifier with WidgetsBindingObserver {
     }
     return null;
   }
+
+  /// PCs on the local network that asked to join and wait for an admin's approval (admins only).
+  List<Map<String, dynamic>> enrollments = [];
+  Future<void> loadEnrollments() async {
+    if (!Api.I.isAdmin) return;
+    try {
+      final r = await Api.I.get('/api/enrollments');
+      enrollments = [for (final e in (r as List)) Map<String, dynamic>.from(e as Map)];
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> approveEnrollment(String id, String lab) async {
+    await Api.I.post('/api/enrollments/$id/approve', {'lab': lab});
+    enrollments.removeWhere((e) => e['id'] == id);
+    notifyListeners();
+  }
+
+  Future<void> rejectEnrollment(String id) async {
+    await Api.I.post('/api/enrollments/$id/reject');
+    enrollments.removeWhere((e) => e['id'] == id);
+    notifyListeners();
+  }
+
   String status = 'disconnected';
 
   final _signals = StreamController<Map<String, dynamic>>.broadcast();
@@ -72,6 +96,17 @@ class Live extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _ping;
   bool _wanted = false;
   int _backoff = 1;
+
+  /// Device updates arrive constantly (every heartbeat of every PC). Rebuilding the whole console for each
+  /// one made the desktop app sluggish, so they are folded into at most ~4 rebuilds a second.
+  Timer? _notifyTimer;
+  void _notifySoon() {
+    if (_notifyTimer != null) return;
+    _notifyTimer = Timer(const Duration(milliseconds: 250), () {
+      _notifyTimer = null;
+      notifyListeners();
+    });
+  }
 
   void clearAlerts() {
     alerts.clear();
@@ -168,7 +203,11 @@ class Live extends ChangeNotifier with WidgetsBindingObserver {
       _scheduleRetry();
     }, onError: (_) {});
     _ping?.cancel();
-    _ping = Timer.periodic(const Duration(seconds: 25), (_) => send({'type': 'ping'}));
+    _ping = Timer.periodic(const Duration(seconds: 25), (_) {
+      send({'type': 'ping'});
+      // A PC that gave up waiting disappears from the server's list without an event.
+      if (enrollments.isNotEmpty) loadEnrollments();
+    });
   }
 
   void _scheduleRetry() {
@@ -200,6 +239,7 @@ class Live extends ChangeNotifier with WidgetsBindingObserver {
         _sendWatch(); // a fresh connection starts with nothing watched
         notifyListeners();
         loadLabs();
+        loadEnrollments();
         break;
       case 'app_update':
         AppUpdater.I.apply(Map<String, dynamic>.from(m['manifest'] as Map));
@@ -221,6 +261,9 @@ class Live extends ChangeNotifier with WidgetsBindingObserver {
       case 'labs_changed':
         loadLabs();
         break;
+      case 'enrollments_changed':
+        loadEnrollments();
+        break;
       case 'device_update':
         final d = Map<String, dynamic>.from(m['device']);
         devices[d['id'] as int] = d;
@@ -238,7 +281,7 @@ class Live extends ChangeNotifier with WidgetsBindingObserver {
             agentUpdates.remove(did);
           }
         }
-        notifyListeners();
+        _notifySoon();
         break;
       case 'device_removed':
         devices.remove(m['deviceId']);
@@ -352,5 +395,5 @@ class _ThumbBuilderState extends State<ThumbBuilder> {
 
   @override
   Widget build(BuildContext context) =>
-      ValueListenableBuilder<Uint8List?>(valueListenable: Live.I.thumb(widget.id), builder: widget.builder);
+      RepaintBoundary(child: ValueListenableBuilder<Uint8List?>(valueListenable: Live.I.thumb(widget.id), builder: widget.builder));
 }

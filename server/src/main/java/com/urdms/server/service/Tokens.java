@@ -27,6 +27,12 @@ public final class Tokens {
         return String.format("%06d", RNG.nextInt(1_000_000));
     }
 
+    /** Timing-safe string comparison for secrets. */
+    public static boolean constantEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
+    }
+
     public static String sha256(String s) {
         return sha256Bytes(s.getBytes(StandardCharsets.UTF_8));
     }

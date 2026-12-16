@@ -106,7 +106,7 @@ public class Hub {
     public void broadcastStaff(Object msg) { broadcastTo(u -> u.atLeast(Role.OPERATOR), msg); }
 
     /** Sends to consoles whose user passes {@code filter}; the JSON is built once. */
-    private void broadcastTo(java.util.function.Predicate<UserPrincipal> filter, Object msg) {
+    public void broadcastTo(java.util.function.Predicate<UserPrincipal> filter, Object msg) {
         try {
             String s = json.writeValueAsString(msg);
             consoles.values().forEach(c -> { if (filter.test(c.user())) send(c.ws(), s); });
@@ -127,6 +127,9 @@ public class Hub {
         if (l.owner == null) l.owner = devices.findById(deviceId).map(d -> d.ownerUsername == null ? "" : d.ownerUsername).orElse("");
         return l.owner.isEmpty() ? null : l.owner;
     }
+
+    /** Admin consoles reload the list of PCs waiting to join (LAN enrollment). */
+    public void enrollmentsChanged() { broadcastTo(u -> u.atLeast(Role.ADMIN), Map.of("type", "enrollments_changed")); }
 
     /** Staff consoles reload their lab list. */
     public void labsChanged() { broadcastTo(UserPrincipal::isStaff, Map.of("type", "labs_changed")); }
@@ -243,7 +246,15 @@ public class Hub {
         thumbIntervalSent.remove(deviceId);
         updateThumbnailDemand();
         log.info("Agent {} connected from {}", deviceId, remoteIp);
+        for (java.util.function.LongConsumer l : agentConnectListeners) {
+            try { l.accept(deviceId); } catch (RuntimeException e) { log.warn("agent-connect listener failed: {}", e.toString()); }
+        }
     }
+
+    private final List<java.util.function.LongConsumer> agentConnectListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Called after an agent (re)connects and got its welcome, e.g. to re-send an ongoing screen broadcast. */
+    public void onAgentConnected(java.util.function.LongConsumer l) { agentConnectListeners.add(l); }
 
     public void agentDisconnected(long deviceId, WebSocketSession raw) {
         WebSocketSession cur = agents.get(deviceId);

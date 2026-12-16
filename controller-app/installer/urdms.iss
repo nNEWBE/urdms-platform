@@ -7,7 +7,9 @@
   #define AppVersion "1.2.0"
 #endif
 #define AppExe "urdms_controller.exe"
+#ifndef Release
 #define Release "..\build\windows\x64\runner\Release"
+#endif
 
 [Setup]
 AppId={{6C1F7A52-3B8E-4F0D-9A64-2F1D9C0B7E31}
@@ -54,6 +56,9 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\agent\jre\bin\java.exe"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""URDMS Agent"" dir=in action=allow program=""{app}\agent\jre\bin\javaw.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""URDMS Agent"" dir=in action=allow program=""{app}\agent\jre\bin\java.exe"" enable=yes profile=any"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+; The console listens for the LAN server's beacon (UDP 47808) and receives remote screens on the LAN.
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\{#AppExe}"""; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""URDMS Console"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 ; Register SYSTEM tasks for unattended installs, exam lock, and tamper-protection watchdog.
 Filename: "{app}\agent\jre\bin\java.exe"; Parameters: "-jar ""{app}\agent\urdms-agent.jar"" --elevation on"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
 Filename: "{app}\agent\jre\bin\java.exe"; Parameters: "-jar ""{app}\agent\urdms-agent.jar"" --watchdog on"; Flags: runhidden waituntilterminated; Check: IsAdminInstallMode
@@ -68,6 +73,7 @@ Filename: "{app}\agent\jre\bin\java.exe"; Parameters: "-jar ""{app}\agent\urdms-
 Filename: "{app}\agent\jre\bin\java.exe"; Parameters: "-jar ""{app}\agent\urdms-agent.jar"" --elevation off"; Flags: runhidden waituntilterminated; RunOnceId: "ElevationOff"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\agent\jre\bin\javaw.exe"""; Flags: runhidden waituntilterminated; RunOnceId: "FwJavaw"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\agent\jre\bin\java.exe"""; Flags: runhidden waituntilterminated; RunOnceId: "FwJava"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=all program=""{app}\{#AppExe}"""; Flags: runhidden waituntilterminated; RunOnceId: "FwConsole"
 Filename: "powershell.exe"; Parameters: "-NoProfile -Command ""Get-Process | Where-Object {{ $_.Path -like '{app}\*' } | Stop-Process -Force"""; Flags: runhidden waituntilterminated; RunOnceId: "StopAgent"
 
 [Code]

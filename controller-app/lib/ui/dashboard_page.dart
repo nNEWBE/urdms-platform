@@ -57,6 +57,10 @@ class _DashboardPageState extends State<DashboardPage> {
                       AppButton('Add device', icon: Icons.add_rounded, compact: narrow, onPressed: () => showPairingDialog(context, _lab)),
                   ],
                 ),
+                if (Api.I.isAdmin && Live.I.enrollments.isNotEmpty) ...[
+                  _JoinRequests(defaultLab: _lab),
+                  const SizedBox(height: 12),
+                ],
                 LayoutBuilder(builder: (context, c) {
                   final cols = c.maxWidth > 1000 ? 4 : 2;
                   final w = (c.maxWidth - (cols - 1) * 12) / cols;
@@ -440,7 +444,7 @@ class _DeviceTileState extends State<DeviceTile> with SingleTickerProviderStateM
                           duration: kMed,
                           child: img == null
                               ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true)
-                              : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
+                              : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true, cacheWidth: 640, filterQuality: FilterQuality.low),
                         ),
                       )
                     else
@@ -687,4 +691,46 @@ Future<void> showPairingDialog(BuildContext context, String? lab) async {
       ]);
     }),
   );
+}
+
+
+/// PCs on the local network that found this server and ask to join. One click approves them into a lab.
+class _JoinRequests extends StatelessWidget {
+  final String? defaultLab;
+  const _JoinRequests({this.defaultLab});
+
+  Future<void> _approve(BuildContext context, Map<String, dynamic> e) async {
+    final lab = await prompt(context, 'Add ${e['hostname']} to a lab', label: 'Lab / room', initial: defaultLab ?? 'Lab 1');
+    if (lab == null || !context.mounted) return;
+    await guard(context, () => Live.I.approveEnrollment(e['id'].toString(), lab.trim().isEmpty ? 'Lab 1' : lab.trim()),
+        success: '${e['hostname']} added');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = Live.I.enrollments;
+    return AppCard(
+      title: list.length == 1 ? '1 PC wants to join' : '${list.length} PCs want to join',
+      description: 'Found on the local network. Approve only PCs you recognise.',
+      child: Column(children: [
+        for (final e in list)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              const IconTile(Icons.desktop_windows_rounded),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('${e['hostname']}', style: context.tt.titleSmall, overflow: TextOverflow.ellipsis),
+                  Text('${e['ip']}', style: context.tt.bodySmall),
+                ]),
+              ),
+              AppButton('Decline', compact: true, variant: BtnVariant.outline, onPressed: () => guard(context, () => Live.I.rejectEnrollment(e['id'].toString()))),
+              const SizedBox(width: 8),
+              AppButton('Approve', compact: true, icon: Icons.check_rounded, onPressed: () => _approve(context, e)),
+            ]),
+          ),
+      ]),
+    );
+  }
 }

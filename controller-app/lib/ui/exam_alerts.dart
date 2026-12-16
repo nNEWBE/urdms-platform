@@ -38,14 +38,18 @@ class ViolationTile extends StatelessWidget {
 /// Live pop-up for exam violations, shown anywhere in the console. Call from the shell's event listener.
 class ExamAlerts {
   ExamAlerts._();
-  static DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);
+  static final Map<String, DateTime> _recent = {};
 
   /// Shows a floating banner for a violation event; low-severity and info events are left to the feed.
+  /// The same kind of alert from the same PC is shown at most once every 20 s (the exam page feed still lists each one).
   static void show(BuildContext context, Map<String, dynamic> m, {VoidCallback? onOpen}) {
     final sev = '${m['severity']}';
     if (sev == 'info' || sev == 'low') return;
-    if (DateTime.now().difference(_last).inMilliseconds < 600) return;
-    _last = DateTime.now();
+    final now = DateTime.now();
+    _recent.removeWhere((_, t) => now.difference(t).inSeconds >= 20);
+    final key = '${m['deviceId']}|${m['kind']}|${m['detail']}';
+    if (_recent.containsKey(key)) return;
+    _recent[key] = now;
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     final cs = Theme.of(context).colorScheme;

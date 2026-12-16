@@ -160,6 +160,30 @@ class WindowsAgent {
     return start();
   }
 
+  Process? _enrolling;
+
+  /// Joins a server on the local network without a code: finds it (or uses [server]), asks to enroll and waits
+  /// until an admin approves this PC in the console (up to 15 minutes), then starts the agent.
+  Future<AgentStatus> enroll(String? server) async {
+    _require();
+    await Directory(_tmp).create(recursive: true);
+    final p = await Process.start(_java(windowless: false), _args(['--enroll', if (server != null && server.isNotEmpty) server]));
+    _enrolling = p;
+    final out = utf8.decodeStream(p.stdout);
+    final err = utf8.decodeStream(p.stderr);
+    final rc = await p.exitCode;
+    _enrolling = null;
+    final e = (await err).trim();
+    if (rc != 0) {
+      final msg = e.isEmpty ? (await out).trim() : e;
+      throw ApiException(0, msg.isEmpty ? 'Joining failed (exit $rc).' : msg.split('\n').last);
+    }
+    return start();
+  }
+
+  /// Stops waiting for approval.
+  void cancelEnroll() => _enrolling?.kill();
+
   Future<AgentStatus> start() async {
     _require();
     final s = await read();

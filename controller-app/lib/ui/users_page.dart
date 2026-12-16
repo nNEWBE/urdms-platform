@@ -8,6 +8,7 @@ import 'theme.dart';
 import 'widgets.dart';
 
 const _roles = <(String, String, String, IconData)>[
+  ('SUPER_ADMIN', 'Super admin', 'Everything an admin can do, and the only role that can add, change or remove admins.', Icons.admin_panel_settings_outlined),
   ('ADMIN', 'Admin', 'Sees and controls every PC, manages labs, users and updates.', Icons.shield_outlined),
   ('OPERATOR', 'Operator', 'Controls every PC and answers requests, but cannot manage users or labs.', Icons.tune_rounded),
   ('VIEWER', 'Viewer', 'Sees every PC and can watch screens. Cannot control anything.', Icons.visibility_outlined),
@@ -17,8 +18,12 @@ const _roles = <(String, String, String, IconData)>[
 String _apiRole(String r) => r == 'CLIENT' ? 'USER' : r;
 String _uiRole(String r) => r == 'USER' ? 'CLIENT' : r;
 
+/// Admin-level accounts can only be created, changed or removed by a super admin (the server enforces it too).
+bool _adminLevel(String r) => r == 'ADMIN' || r == 'SUPER_ADMIN';
+bool _canManage(Map<String, dynamic> u) => Api.I.isSuperAdmin || !_adminLevel(u['role'].toString());
+
 BadgeTone _tone(String r) => switch (r) {
-      'ADMIN' => BadgeTone.accent,
+      'SUPER_ADMIN' || 'ADMIN' => BadgeTone.accent,
       'OPERATOR' => BadgeTone.info,
       'USER' => BadgeTone.warning,
       _ => BadgeTone.neutral,
@@ -94,6 +99,10 @@ class _UsersPageState extends State<UsersPage> {
     String role = _uiRole(u['role'].toString());
     final pw = TextEditingController();
     final self = u['username'] == Api.I.username;
+    if (!self && !_canManage(u)) {
+      toast(context, 'Only a super admin can change admin accounts');
+      return;
+    }
     final ok = await showAppDialog<bool>(
       context,
       title: u['username'].toString(),
@@ -209,8 +218,13 @@ class _UsersPageState extends State<UsersPage> {
                             IconButton(tooltip: 'Assign PCs', icon: const Icon(Icons.computer_rounded), onPressed: () => _assign(u)),
                           if (u['username'] == Api.I.username)
                             const Padding(padding: EdgeInsets.only(left: 8), child: AppBadge('You'))
+                          else if (_canManage(u))
+                            IconButton(tooltip: 'Delete user', icon: const Icon(Icons.delete_outline_rounded), onPressed: () => _delete(u))
                           else
-                            IconButton(tooltip: 'Delete user', icon: const Icon(Icons.delete_outline_rounded), onPressed: () => _delete(u)),
+                            const Padding(
+                              padding: EdgeInsets.only(left: 8),
+                              child: Tooltip(message: 'Only a super admin can change admin accounts', child: Icon(Icons.lock_outline_rounded, size: 18)),
+                            ),
                         ]),
                       ),
                   ]),
@@ -229,6 +243,7 @@ class _RolePicker extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(children: [
       for (final r in _roles)
+        if (Api.I.isSuperAdmin || !_adminLevel(r.$1))
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
           child: InkWell(
@@ -266,7 +281,7 @@ class _RoleLegend extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, c) {
-      final cols = c.maxWidth > 900 ? 4 : (c.maxWidth > 520 ? 2 : 1);
+      final cols = c.maxWidth > 1100 ? 5 : c.maxWidth > 900 ? 3 : (c.maxWidth > 520 ? 2 : 1);
       final w = (c.maxWidth - (cols - 1) * 10) / cols;
       return Wrap(spacing: 10, runSpacing: 10, children: [
         for (final r in _roles)

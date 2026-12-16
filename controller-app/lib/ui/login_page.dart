@@ -1,7 +1,10 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 import '../core/agent_bridge.dart';
 import '../core/api.dart';
+import '../core/lan.dart';
+import '../core/local_server_stub.dart' if (dart.library.io) '../core/local_server.dart';
 import 'device_mode_page.dart';
 import 'kit.dart';
 import 'theme.dart';
@@ -21,6 +24,53 @@ class _LoginPageState extends State<LoginPage> {
   bool _busy = false;
   bool _obscure = true;
   String? _error;
+  List<LanServer> _found = const [];
+  bool _scanning = false;
+  String? _localStatus;
+
+  @override
+  void initState() {
+    super.initState();
+    _scan();
+  }
+
+  @override
+  void dispose() {
+    _server.dispose();
+    _user.dispose();
+    _pass.dispose();
+    super.dispose();
+  }
+
+  Future<void> _scan() async {
+    if (kIsWeb) return; // a browser is already on the server it should use
+    setState(() => _scanning = true);
+    final r = await Lan.scan();
+    if (!mounted) return;
+    setState(() {
+      _found = r;
+      _scanning = false;
+      // First run: save the typing.
+      if (_server.text.trim().isEmpty && r.length == 1) _server.text = r.first.url;
+    });
+  }
+
+  /// Windows only: run the bundled server on this PC, then sign in as its admin.
+  Future<void> _startLocal() async {
+    setState(() {
+      _error = null;
+      _localStatus = 'Starting the server on this PC...';
+    });
+    try {
+      await LocalServer.I.ensureRunning(onStatus: (m) => mounted ? setState(() => _localStatus = m) : null);
+      _server.text = LocalServer.url;
+      await LocalServer.I.signIn();
+    } catch (e) {
+      if (mounted) setState(() => _error = e.toString());
+    } finally {
+      if (mounted) setState(() => _localStatus = null);
+    }
+  }
 
   Future<void> _login() async {
     if (!_form.currentState!.validate()) return;
@@ -83,6 +133,19 @@ class _LoginPageState extends State<LoginPage> {
                   keyboardType: TextInputType.url,
                   validator: (v) => v == null || v.trim().isEmpty ? 'Enter the server address' : null,
                 ),
+                if (_scanning || _found.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    if (_scanning && _found.isEmpty)
+                      Text('Looking for servers on this network...', style: context.tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
+                    for (final f in _found)
+                      ActionChip(
+                        avatar: const Icon(Icons.lan_rounded, size: 16),
+                        label: Text('${f.name} · ${f.url.replaceFirst('http://', '')}'),
+                        onPressed: () => setState(() => _server.text = f.url),
+                      ),
+                  ]),
+                ],
                 const SizedBox(height: 16),
                 AppField(
                   'Username',
@@ -128,6 +191,15 @@ class _LoginPageState extends State<LoginPage> {
                 ),
                 const SizedBox(height: 24),
                 AppButton('Sign in', busy: _busy, expand: true, onPressed: _busy ? null : _login),
+                if (AgentBridge.supported && LocalServer.I.available) ...[
+                  const SizedBox(height: 12),
+                  AppButton(_localStatus ?? 'Start a server on this PC (no internet needed)',
+                      icon: Icons.dns_outlined,
+                      variant: BtnVariant.outline,
+                      busy: _localStatus != null,
+                      expand: true,
+                      onPressed: _busy || _localStatus != null ? null : _startLocal),
+                ],
                 if (AgentBridge.supported) ...[
                   const SizedBox(height: 12),
                   AppButton('Use this PC as a managed device',

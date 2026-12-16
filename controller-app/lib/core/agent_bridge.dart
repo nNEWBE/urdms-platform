@@ -42,6 +42,9 @@ class AgentBridge {
   static Stream<AgentStatus> get status => WindowsAgent.I.watch();
 
   static Future<AgentStatus> pair(String server, String code) => WindowsAgent.I.pair(server, code);
+  /// Join a server on the local network and wait for an admin to approve this PC (no pairing code).
+  static Future<AgentStatus> enroll(String? server) => WindowsAgent.I.enroll(server);
+  static void cancelEnroll() => WindowsAgent.I.cancelEnroll();
   static Future<AgentStatus> start() => WindowsAgent.I.start();
   static Future<AgentStatus> stop({String? password}) => WindowsAgent.I.stop(password: password);
   static Future<AgentStatus> unpair({String? password}) => WindowsAgent.I.unpair(password: password);

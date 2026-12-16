@@ -26,6 +26,39 @@ class _DevicePageState extends State<DevicePage> {
 
   int get id => widget.deviceId;
 
+  // The heavy body (tabs, file listing, process list) is built only after the screen has finished sliding in,
+  // so the transition itself only has to draw a light page and stays smooth.
+  bool _ready = false;
+  Animation<double>? _routeAnim;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_ready || _routeAnim != null) return;
+    final a = ModalRoute.of(context)?.animation;
+    if (a == null || a.status == AnimationStatus.completed) {
+      _ready = true;
+      return;
+    }
+    _routeAnim = a..addStatusListener(_onRouteStatus);
+    Future.delayed(const Duration(milliseconds: 500), _markReady); // never leave it blank
+  }
+
+  void _onRouteStatus(AnimationStatus s) {
+    if (s == AnimationStatus.completed) _markReady();
+  }
+
+  void _markReady() {
+    if (_ready || !mounted) return;
+    setState(() => _ready = true);
+  }
+
+  @override
+  void dispose() {
+    _routeAnim?.removeStatusListener(_onRouteStatus);
+    super.dispose();
+  }
+
   Future<void> _cmd(String action, {Map<String, dynamic>? args, String? confirmText, bool danger = false}) async {
     if (confirmText != null && !await confirm(context, 'Confirm', confirmText, danger: danger)) return;
     if (!mounted) return;
@@ -165,6 +198,10 @@ class _DevicePageState extends State<DevicePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (!_ready) {
+      final d0 = Live.I.devices[id];
+      return Scaffold(appBar: AppBar(title: Text(d0 == null ? 'Device $id' : deviceLabel(d0))), body: const SizedBox.shrink());
+    }
     return ListenableBuilder(
       listenable: Live.I,
       builder: (context, _) {

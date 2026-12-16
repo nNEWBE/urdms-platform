@@ -70,7 +70,7 @@ class _MyPc extends StatelessWidget {
                     duration: kMed,
                     child: img == null
                         ? const Skeleton(key: ValueKey('sk'), radius: BorderRadius.zero, onDark: true)
-                        : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true),
+                        : Image.memory(img, key: const ValueKey('img'), fit: BoxFit.contain, gaplessPlayback: true, cacheWidth: 640, filterQuality: FilterQuality.low),
                   ),
                 )
               else

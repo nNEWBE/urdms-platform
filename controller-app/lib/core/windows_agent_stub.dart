@@ -15,6 +15,8 @@ class WindowsAgent {
 
   Stream<AgentStatus> watch() => const Stream.empty();
   Future<AgentStatus> pair(String server, String code) async => _no();
+  Future<AgentStatus> enroll(String? server) async => _no();
+  void cancelEnroll() {}
   Future<AgentStatus> start() async => _no();
   Future<AgentStatus> stop({String? password}) async => _no();
   Future<AgentStatus> unpair({String? password}) async => _no();
