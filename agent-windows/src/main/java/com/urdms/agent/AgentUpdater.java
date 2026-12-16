@@ -186,7 +186,9 @@ public final class AgentUpdater {
         Files.writeString(script, cmd, StandardCharsets.UTF_8);
 
         Path log = jar.resolveSibling("urdms-update.log");
-        new ProcessBuilder("cmd.exe", "/c", script.toString(),
+        // "call": with the quoted script path first, cmd /c strips the outer quotes and a path with a space
+        // (C:\Program Files\URDMS\agent) fails, so the agent exited without ever swapping the jar.
+        new ProcessBuilder("cmd.exe", "/c", "call", script.toString(),
                 String.valueOf(pid), jar.toString(), backup.toString(), next.toString(), java, tmp)
                 .directory(jar.getParent().toFile())
                 .redirectErrorStream(true)
