@@ -38,6 +38,7 @@ class _RemotePageState extends State<RemotePage> {
   bool _ended = false;
   bool _remoteSet = false;
   bool _iceUp = false; // the network path is up; a picture has not necessarily arrived yet
+  Timer? _connectHint;
   int _attempt = 0; // automatic retries used for this viewer
   static const _maxRetries = 3;
   Timer? _frameWatchdog;
@@ -184,10 +185,12 @@ class _RemotePageState extends State<RemotePage> {
     if (_iceUp || _connected) return;
     _iceUp = true;
     _connectWatchdog?.cancel();
+    _connectHint?.cancel();
     _setState('Connected · waiting for the picture...');
     _startStats();
     _frameWatchdog?.cancel();
-    _frameWatchdog = Timer(const Duration(seconds: 8), () {
+    // The first full picture over the relay starts at a cautious bitrate and can take several seconds.
+    _frameWatchdog = Timer(const Duration(seconds: 15), () {
       if (!mounted || _connected || _ended) return;
       _retry('No picture received');
     });
@@ -206,6 +209,7 @@ class _RemotePageState extends State<RemotePage> {
     _setState('$why - retrying ($_attempt of $_maxRetries)...');
     _statsTimer?.cancel();
     _connectWatchdog?.cancel();
+    _connectHint?.cancel();
     _frameWatchdog?.cancel();
     final old = _sessionId;
     try {
@@ -238,6 +242,7 @@ class _RemotePageState extends State<RemotePage> {
 
   void _markConnected() {
     _connectWatchdog?.cancel();
+    _connectHint?.cancel();
     _frameWatchdog?.cancel();
     if (_connected) return;
     _connected = true;
@@ -245,16 +250,27 @@ class _RemotePageState extends State<RemotePage> {
     _startStats();
   }
 
+  /// Gives a session time to connect before starting it again. Waiting for the PC's offer is quick (12 s), but
+  /// once the offer is in, a path through the server's relay (TURN over TCP) can take 7-10 s to come up, more
+  /// on a slow lab uplink. Restarting at 9 s used to throw away sessions just before they connected, so after
+  /// the offer this waits 25 s; libwebrtc reports FAILED by itself (handled in _createPeer) when no path works.
   void _startConnectWatchdog() {
     _connectWatchdog?.cancel();
-    _connectWatchdog = Timer(const Duration(seconds: 9), () {
+    _connectHint?.cancel();
+    if (_remoteSet) {
+      _connectHint = Timer(const Duration(seconds: 8), () {
+        if (!mounted || _connected || _iceUp || _ended) return;
+        _setState('Still connecting. No direct path between the PCs, trying the server relay...');
+      });
+    }
+    _connectWatchdog = Timer(Duration(seconds: _remoteSet ? 25 : 12), () {
       if (!mounted || _connected || _iceUp || _ended) return;
       if (_attempt < _maxRetries) {
         _retry(_remoteSet ? 'Connection is taking too long' : 'The PC has not answered');
         return;
       }
       _setState(_remoteSet
-          ? 'Still connecting. The PC and this viewer are on different networks and the server's relay (TURN) is not reachable from one of them.'
+          ? 'Still connecting. The PC and this viewer are on different networks and the server relay (TURN) is not reachable from one of them.'
           : 'The PC has not answered yet. Its agent may be starting up or outdated; try again in a moment.');
     });
   }
@@ -300,11 +316,12 @@ class _RemotePageState extends State<RemotePage> {
           break;
         case RTCIceConnectionState.RTCIceConnectionStateFailed:
           _connectWatchdog?.cancel();
+          _connectHint?.cancel();
           if (!_connected && _attempt < _maxRetries) {
             _retry('Connection failed');
             break;
           }
-          _setState('Connection failed (peer-to-peer NAT blocked; check TURN port 3478)');
+          _setState('Connection failed: no network path between this viewer and the PC, not even through the server relay.');
           _ended = true;
           break;
         default:
@@ -322,7 +339,7 @@ class _RemotePageState extends State<RemotePage> {
             _retry('Connection failed');
             break;
           }
-          _setState('Connection failed (no network path; configure a TURN server for internet use)');
+          _setState('Connection failed: no network path between this viewer and the PC, not even through the server relay.');
           _ended = true;
           break;
         case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
@@ -864,6 +881,7 @@ class _RemotePageState extends State<RemotePage> {
   void _cleanup({bool notify = true}) {
     _statsTimer?.cancel();
     _connectWatchdog?.cancel();
+    _connectHint?.cancel();
     _frameWatchdog?.cancel();
     _barTimer?.cancel();
     _dropPendingMove();
