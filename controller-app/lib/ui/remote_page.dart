@@ -26,6 +26,11 @@ class RemotePage extends StatefulWidget {
 
 class _RemotePageState extends State<RemotePage> {
   final _renderer = RTCVideoRenderer();
+  // Picture size from the receiver's stats. The Windows renderer does not always report the size of the frames it
+  // shows (videoWidth stays 0 in release builds), so this is the fallback for layout, input and "connected".
+  int _statW = 0, _statH = 0;
+  int get _vw => _renderer.videoWidth > 0 ? _renderer.videoWidth : _statW;
+  int get _vh => _renderer.videoHeight > 0 ? _renderer.videoHeight : _statH;
   final _focus = FocusNode();
   final _textCtl = TextEditingController();
   StreamSubscription? _sub;
@@ -106,7 +111,7 @@ class _RemotePageState extends State<RemotePage> {
       _renderer.onResize = () {
         // On Windows onFirstFrameRendered does not fire, but the renderer learns the picture size from the first
         // decoded frame: that is the moment the picture is on screen.
-        if (_pc != null && _renderer.videoWidth > 0) _markConnected();
+        if (_pc != null && _vw > 0) _markConnected();
         if (mounted) setState(() {});
       };
       _renderer.onFirstFrameRendered = _markConnected;
@@ -232,6 +237,7 @@ class _RemotePageState extends State<RemotePage> {
     _pendingIce.clear();
     _early.clear();
     _renderer.srcObject = null;
+    _statW = _statH = 0;
     await Future.delayed(const Duration(milliseconds: 800));
     _retrying = false;
     if (!mounted) return;
@@ -409,8 +415,14 @@ class _RemotePageState extends State<RemotePage> {
           if (r.type == 'inbound-rtp' && r.values['kind'] == 'video') {
             final bytes = (r.values['bytesReceived'] ?? 0) as num;
             final frames = (r.values['framesDecoded'] ?? 0) as num;
+            final w = (r.values['frameWidth'] ?? 0) as num, h = (r.values['frameHeight'] ?? 0) as num;
+            if (w > 0 && h > 0 && (w.toInt() != _statW || h.toInt() != _statH)) {
+              _statW = w.toInt();
+              _statH = h.toInt();
+              if (mounted) setState(() {});
+            }
             if (connecting) {
-              if (!_connected && frames > 0 && _renderer.videoWidth > 0) _markConnected();
+              if (!_connected && frames > 0 && _vw > 0) _markConnected();
               continue;
             }
             final bufferSec = ((r.values['jitterBufferDelay'] ?? 0) as num).toDouble();
@@ -420,7 +432,7 @@ class _RemotePageState extends State<RemotePage> {
             // How long frames waited in this viewer's jitter buffer: the agent caps it via the
             // playout-delay header, so this should stay in single-digit to low-double-digit ms.
             final bufferMs = emitted > lastEmitted ? ((bufferSec - lastBufferSec) * 1000 / (emitted - lastEmitted)).round() : 0;
-            if (!_connected && frames > 0 && _renderer.videoWidth > 0) _markConnected();
+            if (!_connected && frames > 0 && _vw > 0) _markConnected();
             lastBytes = bytes.toInt();
             lastFrames = frames.toInt();
             lastBufferSec = bufferSec;
@@ -436,7 +448,7 @@ class _RemotePageState extends State<RemotePage> {
   /// from the Windows agent's own stats; other agents just leave them out.
   String _statsLine(int fps, int kbps, int bufferMs) {
     final a = _agentStats;
-    final parts = <String>['${_renderer.videoWidth}×${_renderer.videoHeight}', '$fps fps'];
+    final parts = <String>['$_vw×$_vh', '$fps fps'];
     if (a != null) {
       final enc = '${a['encoder'] ?? ''}'.toLowerCase();
       final gpu = ['mediafoundation', 'nvenc', 'videotoolbox', 'vaapi', 'hardware'].any(enc.contains);
@@ -451,6 +463,21 @@ class _RemotePageState extends State<RemotePage> {
 
   void _signal(String kind, Map<String, dynamic> extra) {
     Live.I.send({'type': 'signal', 'sessionId': _sessionId, 'kind': kind, ...extra});
+  }
+
+  /// The remote picture, letterboxed. On native platforms the texture is drawn directly at the stats-reported size,
+  /// because RTCVideoView sizes itself from the renderer's own size report, which can stay 0x0 on Windows.
+  Widget _video() {
+    final id = _renderer.textureId;
+    if (kIsWeb || id == null) {
+      return RTCVideoView(_renderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain);
+    }
+    if (_renderer.srcObject == null || _vw <= 0 || _vh <= 0) return const SizedBox.expand();
+    return FittedBox(
+      fit: BoxFit.contain,
+      clipBehavior: Clip.hardEdge,
+      child: SizedBox(width: _vw.toDouble(), height: _vh.toDouble(), child: Texture(textureId: id)),
+    );
   }
 
   void _setState(String s) {
@@ -471,7 +498,7 @@ class _RemotePageState extends State<RemotePage> {
   /// Converts a local position inside the view to 0..1 coordinates of the remote screen
   /// (accounting for letterboxing of the "contain" fit). Returns null outside the picture.
   Offset? _norm(Offset local, Size box) {
-    final vw = _renderer.videoWidth.toDouble(), vh = _renderer.videoHeight.toDouble();
+    final vw = _vw.toDouble(), vh = _vh.toDouble();
     if (vw <= 0 || vh <= 0) return null;
     final scale = (box.width / vw) < (box.height / vh) ? box.width / vw : box.height / vh;
     final w = vw * scale, h = vh * scale;
@@ -914,6 +941,7 @@ class _RemotePageState extends State<RemotePage> {
     _unwatchFullscreen?.call();
     if (_fullscreen) setOsFullscreen(false); // leaving the page must never strand the app in full screen
     _renderer.srcObject = null;
+    _statW = _statH = 0;
     _renderer.dispose();
     _focus.dispose();
     _textCtl.dispose();
@@ -1014,7 +1042,7 @@ class _RemotePageState extends State<RemotePage> {
                     onPointerSignal: _onSignalEvent,
                     onPointerPanZoomUpdate: _onPanZoom,
                     child: Stack(fit: StackFit.expand, children: [
-                      RTCVideoView(_renderer, objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain),
+                      _video(),
                       IgnorePointer(
                         child: AnimatedSwitcher(
                           duration: kMed,
