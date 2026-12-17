@@ -16,8 +16,26 @@ class LoginPage extends StatefulWidget {
   State<LoginPage> createState() => _LoginPageState();
 }
 
+/// Where the console connects: the hosted server on the VPS, or a server on the local Ethernet (no internet).
+enum _ConnMode { online, lan }
+
+/// The hosted URDMS server (VPS). Used to prefill the address in Online mode.
+const _hostedServer = 'https://103-120-194-19.sslip.io';
+
+/// True for loopback, private (10/8, 172.16/12, 192.168/16) and link-local (169.254/16, a plain switch with no router)
+/// addresses, so a saved address of a LAN server opens the sign-in screen in Local network mode.
+bool _isLanUrl(String url) {
+  final h = Uri.tryParse(url.trim())?.host ?? '';
+  if (h == 'localhost' || h.startsWith('127.') || h.startsWith('10.') || h.startsWith('192.168.') || h.startsWith('169.254.')) return true;
+  final m = RegExp(r'^172\.(\d+)\.').firstMatch(h);
+  final b = m == null ? -1 : int.parse(m.group(1)!);
+  return b >= 16 && b <= 31;
+}
+
 class _LoginPageState extends State<LoginPage> {
   final _server = TextEditingController(text: Api.I.baseUrl);
+  late _ConnMode _mode = !kIsWeb && _isLanUrl(Api.I.baseUrl) ? _ConnMode.lan : _ConnMode.online;
+  String? _savedOnlineUrl; // what the field held in Online mode, restored when switching back
   final _user = TextEditingController();
   final _pass = TextEditingController();
   final _form = GlobalKey<FormState>();
@@ -31,7 +49,24 @@ class _LoginPageState extends State<LoginPage> {
   @override
   void initState() {
     super.initState();
+    if (_mode == _ConnMode.online && !kIsWeb && _server.text.trim().isEmpty) _server.text = _hostedServer;
     _scan();
+  }
+
+  void _setMode(_ConnMode m) {
+    if (m == _mode) return;
+    setState(() {
+      _error = null;
+      if (m == _ConnMode.lan) {
+        _savedOnlineUrl = _server.text;
+        _server.text = _found.isNotEmpty ? _found.first.url : '';
+      } else {
+        final back = _savedOnlineUrl ?? '';
+        _server.text = back.trim().isEmpty || _isLanUrl(back) ? _hostedServer : back;
+      }
+      _mode = m;
+    });
+    if (m == _ConnMode.lan && _found.isEmpty && !_scanning) _scan();
   }
 
   @override
@@ -50,8 +85,8 @@ class _LoginPageState extends State<LoginPage> {
     setState(() {
       _found = r;
       _scanning = false;
-      // First run: save the typing.
-      if (_server.text.trim().isEmpty && r.length == 1) _server.text = r.first.url;
+      // Local network mode: fill in the server that answered, so nobody has to type a 169.254.x.x address.
+      if (_mode == _ConnMode.lan && r.isNotEmpty && _server.text.trim().isEmpty) _server.text = r.first.url;
     });
   }
 
@@ -124,28 +159,35 @@ class _LoginPageState extends State<LoginPage> {
                 Text('Sign in', style: context.tt.headlineSmall),
                 const SizedBox(height: 4),
                 Text('Use your console account to manage labs and devices.', style: context.tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
-                const SizedBox(height: 28),
+                const SizedBox(height: 20),
+                if (!kIsWeb) ...[
+                  SegmentedButton<_ConnMode>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: _ConnMode.online, icon: Icon(Icons.cloud_outlined, size: 18), label: Text('Online (VPS)')),
+                      ButtonSegment(value: _ConnMode.lan, icon: Icon(Icons.lan_outlined, size: 18), label: Text('Local network')),
+                    ],
+                    selected: {_mode},
+                    onSelectionChanged: (v) => _setMode(v.first),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    _mode == _ConnMode.online
+                        ? 'Connect to the hosted server over the internet.'
+                        : 'Ethernet or Wi-Fi in the lab, no internet needed. PCs on the same switch find the server by themselves.',
+                    style: context.tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                  ),
+                  const SizedBox(height: 20),
+                ],
+                if (_mode == _ConnMode.lan) ...[_lanPanel(context), const SizedBox(height: 16)],
                 AppField(
                   'Server address',
                   controller: _server,
-                  hint: 'https://your-server.example.com',
+                  hint: _mode == _ConnMode.lan ? 'http://169.254.x.x:8080' : _hostedServer,
                   mono: true,
                   keyboardType: TextInputType.url,
                   validator: (v) => v == null || v.trim().isEmpty ? 'Enter the server address' : null,
                 ),
-                if (_scanning || _found.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Wrap(spacing: 8, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    if (_scanning && _found.isEmpty)
-                      Text('Looking for servers on this network...', style: context.tt.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
-                    for (final f in _found)
-                      ActionChip(
-                        avatar: const Icon(Icons.lan_rounded, size: 16),
-                        label: Text('${f.name} · ${f.url.replaceFirst('http://', '')}'),
-                        onPressed: () => setState(() => _server.text = f.url),
-                      ),
-                  ]),
-                ],
                 const SizedBox(height: 16),
                 AppField(
                   'Username',
@@ -191,15 +233,6 @@ class _LoginPageState extends State<LoginPage> {
                 ),
                 const SizedBox(height: 24),
                 AppButton('Sign in', busy: _busy, expand: true, onPressed: _busy ? null : _login),
-                if (AgentBridge.supported && LocalServer.I.available) ...[
-                  const SizedBox(height: 12),
-                  AppButton(_localStatus ?? 'Start a server on this PC (no internet needed)',
-                      icon: Icons.dns_outlined,
-                      variant: BtnVariant.outline,
-                      busy: _localStatus != null,
-                      expand: true,
-                      onPressed: _busy || _localStatus != null ? null : _startLocal),
-                ],
                 if (AgentBridge.supported) ...[
                   const SizedBox(height: 12),
                   AppButton('Use this PC as a managed device',
@@ -213,6 +246,55 @@ class _LoginPageState extends State<LoginPage> {
           ),
         ),
       ),
+    );
+  }
+
+  /// Local network mode: servers found on the Ethernet, a rescan, and running the server on this PC.
+  Widget _lanPanel(BuildContext context) {
+    final cs = context.cs;
+    final small = context.tt.bodySmall?.copyWith(color: cs.onSurfaceVariant);
+    final canHost = AgentBridge.supported && LocalServer.I.available;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(Radii.md),
+        border: Border.all(color: context.line),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          Expanded(child: Text('Servers on this network', style: context.tt.labelLarge)),
+          if (_scanning)
+            const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+          else
+            TextButton.icon(onPressed: _scan, icon: const Icon(Icons.refresh_rounded, size: 16), label: const Text('Scan again')),
+        ]),
+        const SizedBox(height: 6),
+        if (_found.isEmpty)
+          Text(_scanning ? 'Looking for servers on this network...' : 'No server found yet. Start one on the teacher\'s PC, or type its address below.', style: small)
+        else
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final f in _found)
+              ChoiceChip(
+                avatar: const Icon(Icons.lan_rounded, size: 16),
+                label: Text('${f.name} · ${f.url.replaceFirst('http://', '')}'),
+                selected: _server.text.trim() == f.url,
+                onSelected: (_) => setState(() => _server.text = f.url),
+              ),
+          ]),
+        if (AgentBridge.supported) ...[
+          const SizedBox(height: 12),
+          AppButton(_localStatus ?? 'Start a server on this PC',
+              icon: Icons.dns_outlined,
+              variant: BtnVariant.outline,
+              busy: _localStatus != null,
+              expand: true,
+              onPressed: !canHost || _busy || _localStatus != null ? null : _startLocal),
+          if (!canHost) ...[
+            const SizedBox(height: 6),
+            Text('This install has no built-in server. Install the latest URDMS setup on the teacher\'s PC to host one.', style: small),
+          ],
+        ],
+      ]),
     );
   }
 }
