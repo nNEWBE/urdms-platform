@@ -254,7 +254,7 @@ class _RemotePageState extends State<RemotePage> {
         return;
       }
       _setState(_remoteSet
-          ? 'Still connecting. The PC and this viewer are on different networks and the relay (TURN, port 3478 on the server) is not reachable.'
+          ? 'Still connecting. The PC and this viewer are on different networks and the server's relay (TURN) is not reachable from one of them.'
           : 'The PC has not answered yet. Its agent may be starting up or outdated; try again in a moment.');
     });
   }
