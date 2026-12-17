@@ -5,7 +5,7 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
-    ports: ["80:80", "443:443", "443:443/udp"]
+    ports: ["443:443", "443:443/udp"]   # 80 belongs to coturn-tcp80
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env}
     volumes:
@@ -53,16 +53,36 @@ services:
       timeout: 5s
       retries: 12
 
-  # STUN/TURN relay for sessions between different networks. Host networking: it needs the real UDP port range.
+  # STUN/TURN relay (UDP) for sessions between different networks. Host networking: it needs the real UDP port range.
   coturn:
     image: coturn/coturn:4.6
     restart: unless-stopped
     network_mode: host
     command: >
-      -n --listening-port=3478 --fingerprint --lt-cred-mech
+      -n --listening-port=49160 --fingerprint --lt-cred-mech --no-tcp-relay
       --user=${TURN_USER}:${TURN_PASSWORD} --realm=${DOMAIN}
-      --external-ip=${PUBLIC_IP:?set PUBLIC_IP in .env}
-      --min-port=49160 --max-port=49200
+      --external-ip=${PUBLIC_IP:?set PUBLIC_IP in .env}/${PRIVATE_IP:?set PRIVATE_IP in .env}
+      --min-port=49161 --max-port=49180
+      --no-cli --no-multicast-peers
+      --denied-peer-ip=10.0.0.0-10.255.255.255
+      --denied-peer-ip=172.16.0.0-172.31.255.255
+      --denied-peer-ip=192.168.0.0-192.168.255.255
+
+  # TURN over TCP on port 80, the fallback for networks that block UDP. The hosting NAT forwards TCP 22/80/443
+  # and UDP 49160-49200 (UDP 3478 is blocked), so the UDP relay above listens on 49160 and relays on
+  # 49161-49180, and this one relays on 49181-49200. Both advertise the public IP; the provider NAT hairpins
+  # traffic to it, so a UDP client and a TCP-80 client can relay to each other.
+  coturn-tcp80:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    user: "0:0"                 # needed to bind port 80
+    command: >
+      -n --listening-port=80 --no-udp --no-tls --no-dtls --no-tcp-relay
+      --fingerprint --lt-cred-mech
+      --user=${TURN_USER}:${TURN_PASSWORD} --realm=${DOMAIN}
+      --external-ip=${PUBLIC_IP}/${PRIVATE_IP}
+      --min-port=49181 --max-port=49200
       --no-cli --no-multicast-peers
       --denied-peer-ip=10.0.0.0-10.255.255.255
       --denied-peer-ip=172.16.0.0-172.31.255.255

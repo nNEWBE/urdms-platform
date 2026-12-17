@@ -2,13 +2,14 @@
 # ${...} values come from the container environment (set in .env, see docker-compose.prod.yml).
 urdms:
   ice-servers:
-    # The hosting NAT forwards only TCP 22/80/443 here, so port 3478 (STUN, TURN UDP/TCP) is unreachable from
-    # outside. Hand out only what works: public STUN (lets PCs find a direct path) and TURN over TCP 80 (relay,
-    # the coturn-tcp80 service). On a host with a public IP, add turn:${TURN_HOST}:3478?transport=udp first.
+    # The hosting NAT forwards TCP 22/80/443 and UDP 49160-49200 here (UDP 3478 is blocked). Relay: UDP on
+    # 49160 (fast), TCP on 80 as the fallback for networks that block UDP. Public STUN finds direct paths.
     - urls:
+        - stun:${TURN_HOST}:49160
         - stun:stun.cloudflare.com:3478
         - stun:stun.l.google.com:19302
     - urls:
+        - turn:${TURN_HOST}:49160?transport=udp
         - turn:${TURN_HOST}:80?transport=tcp
       username: ${TURN_USER}
       credential: ${TURN_PASSWORD}
