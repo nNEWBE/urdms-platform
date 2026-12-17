@@ -23,6 +23,9 @@ class LocalServer {
   static const _data = r'C:\ProgramData\URDMS\server';
   static const _tmp = r'C:\ProgramData\URDMS\tmp';
 
+  /// The hosted site whose releases this server copies for the lab PCs (see UpdateMirror on the server).
+  static const _updateSource = 'https://103-120-194-19.sslip.io';
+
   Directory get _agentDir {
     final override = Platform.environment['URDMS_AGENT_DIR'];
     if (override != null && override.isNotEmpty) return Directory(override);
@@ -71,7 +74,15 @@ class LocalServer {
         _jar.path,
       ],
       workingDirectory: _data,
-      environment: {'URDMS_ADMIN_PASSWORD': pw, 'URDMS_JWT_SECRET': jwt, 'URDMS_PORT': '8080'},
+      environment: {
+        'URDMS_ADMIN_PASSWORD': pw,
+        'URDMS_JWT_SECRET': jwt,
+        'URDMS_PORT': '8080',
+        // Lab PCs check this server for updates. Whenever it can reach the website, it keeps a copy of the
+        // latest Windows installer and agent in web\downloads, so they update with no internet of their own.
+        'URDMS_WEB_ROOT': '$_data\\web',
+        'URDMS_UPDATE_SOURCE': _updateSource,
+      },
       mode: ProcessStartMode.detached,
     );
     await File('$_data\\server.pid').writeAsString('${proc.pid}');

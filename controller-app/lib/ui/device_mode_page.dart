@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/agent_bridge.dart';
 import '../core/api.dart';
+import '../core/hotspot.dart';
 import '../core/lan.dart';
 import 'kit.dart';
 import 'theme.dart';
@@ -36,6 +37,8 @@ class _DeviceModePageState extends State<DeviceModePage> {
   late final _server = TextEditingController(text: Api.I.baseUrl);
   final _code = TextEditingController();
   final _lab = TextEditingController(text: 'Lab 1');
+  final _hsSsid = TextEditingController();
+  final _hsPass = TextEditingController();
   bool _busy = false;
   bool _joining = false;
   bool _fwOk = true;
@@ -69,6 +72,20 @@ class _DeviceModePageState extends State<DeviceModePage> {
     });
   }
 
+  /// Connects this PC's Wi-Fi to the teacher's hotspot, then asks the server there to enroll it.
+  Future<void> _joinHotspot() async {
+    setState(() => _busy = true);
+    final ok = await guard(context, () async {
+      await Hotspot.joinWifi(_hsSsid.text, _hsPass.text);
+      return true;
+    }, success: 'Connected to the teacher\'s hotspot.');
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (ok != true) return;
+    _server.text = Hotspot.serverUrl;
+    await _join();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -90,6 +107,8 @@ class _DeviceModePageState extends State<DeviceModePage> {
     _server.dispose();
     _code.dispose();
     _lab.dispose();
+    _hsSsid.dispose();
+    _hsPass.dispose();
     super.dispose();
   }
 
@@ -282,6 +301,24 @@ class _DeviceModePageState extends State<DeviceModePage> {
           ]),
         ),
         const SizedBox(height: 12),
+        if (Hotspot.supported) ...[
+          AppCard(
+            title: 'Join the teacher\'s hotspot',
+            description: 'When this PC cannot reach the server over the cable. Enter the Wi-Fi name and password shown on the '
+                'teacher\'s PC (Lab Monitor → Hotspot for lab PCs). This PC connects to that Wi-Fi and asks to join.',
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              AppField('Wi-Fi name', controller: _hsSsid),
+              const SizedBox(height: 8),
+              AppField('Password', controller: _hsPass, obscure: true),
+              const SizedBox(height: 12),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                AppButton('Connect and ask to join',
+                    icon: Icons.wifi_rounded, busy: _busy && !_joining, onPressed: _busy ? null : _joinHotspot),
+              ]),
+            ]),
+          ),
+          const SizedBox(height: 12),
+        ],
         if (Api.I.loggedIn && Api.I.isAdmin) ...[
           AppCard(
             title: 'Pair with this server',

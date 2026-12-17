@@ -1,9 +1,14 @@
 
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/api.dart';
+import '../core/hotspot.dart';
 import '../core/live.dart';
+import '../core/local_server.dart';
 import 'device_page.dart';
 import 'remote_page.dart';
 import 'kit.dart';
@@ -57,6 +62,10 @@ class _DashboardPageState extends State<DashboardPage> {
                       AppButton('Add device', icon: Icons.add_rounded, compact: narrow, onPressed: () => showPairingDialog(context, _lab)),
                   ],
                 ),
+                if (Api.I.isAdmin && !kIsWeb && Hotspot.supported && Api.I.baseUrl == LocalServer.url) ...[
+                  const _HotspotCard(),
+                  const SizedBox(height: 12),
+                ],
                 if (Api.I.isAdmin && Live.I.enrollments.isNotEmpty) ...[
                   _JoinRequests(defaultLab: _lab),
                   const SizedBox(height: 12),
@@ -693,6 +702,122 @@ Future<void> showPairingDialog(BuildContext context, String? lab) async {
   );
 }
 
+
+/// Teacher's PC running the built-in server: share it over this PC's Wi-Fi hotspot, for a switch that keeps
+/// PCs apart or a lab with no switch. Lab PCs join that Wi-Fi in Device mode and reach the server directly.
+class _HotspotCard extends StatefulWidget {
+  const _HotspotCard();
+
+  @override
+  State<_HotspotCard> createState() => _HotspotCardState();
+}
+
+class _HotspotCardState extends State<_HotspotCard> {
+  HotspotInfo? _info;
+  String? _error;
+  bool _busy = false;
+  bool _showPass = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _refresh();
+    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (!_busy) _refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    try {
+      final i = await Hotspot.status();
+      if (!mounted) return;
+      setState(() {
+        _info = i;
+        _error = null;
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e is ApiException ? e.message : e.toString());
+    }
+  }
+
+  Future<void> _toggle() async {
+    final turnOn = !(_info?.on ?? false);
+    setState(() => _busy = true);
+    final i = await guard(context, () => turnOn ? Hotspot.start() : Hotspot.stop(),
+        success: turnOn ? 'Hotspot on. Lab PCs can join it now.' : 'Hotspot off.');
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (i != null) {
+        _info = i;
+        _error = null;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final i = _info;
+    final on = i?.on ?? false;
+    final small = context.tt.bodySmall?.copyWith(color: context.cs.onSurfaceVariant);
+    Widget line(String label, String value, {Widget? extra}) => Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(children: [
+            SizedBox(width: 110, child: Text(label, style: small)),
+            Expanded(child: SelectableText(value, style: context.tt.bodyMedium?.copyWith(fontFamily: 'monospace'))),
+            ?extra,
+            IconButton(
+              tooltip: 'Copy',
+              iconSize: 16,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.copy_rounded),
+              onPressed: () => Clipboard.setData(ClipboardData(text: value)),
+            ),
+          ]),
+        );
+    return AppCard(
+      title: 'Hotspot for lab PCs',
+      description: on
+          ? 'On. On each lab PC: Device mode → Join the teacher\'s hotspot, with the Wi-Fi name and password below.'
+          : 'Use when the switch keeps PCs apart or there is no switch. Lab PCs join this PC\'s Wi-Fi and connect '
+              'straight to this server, remote control included. Up to ${i?.maxClients ?? 8} PCs.',
+      trailing: AppButton(on ? 'Turn off' : 'Turn on hotspot',
+          icon: on ? Icons.wifi_tethering_off_rounded : Icons.wifi_tethering_rounded,
+          variant: on ? BtnVariant.outline : BtnVariant.primary,
+          compact: true,
+          busy: _busy,
+          onPressed: _busy || (i == null && _error == null) ? null : _toggle),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (_error != null)
+          Text(_error!, style: small?.copyWith(color: context.pal.danger))
+        else if (i == null)
+          Text('Checking the hotspot...', style: small)
+        else if (on) ...[
+          line('Wi-Fi name', i.ssid),
+          line('Password', _showPass ? i.passphrase : '•' * i.passphrase.length.clamp(8, 16),
+              extra: IconButton(
+                tooltip: _showPass ? 'Hide' : 'Show',
+                iconSize: 16,
+                visualDensity: VisualDensity.compact,
+                icon: Icon(_showPass ? Icons.visibility_off_rounded : Icons.visibility_rounded),
+                onPressed: () => setState(() => _showPass = !_showPass),
+              )),
+          line('Server address', Hotspot.serverUrl),
+          const SizedBox(height: 8),
+          Text('${i.clients} of ${i.maxClients} devices connected to the hotspot. Keep this PC awake while teaching.', style: small),
+        ] else
+          Text('Off. Wi-Fi name: ${i.ssid}', style: small),
+      ]),
+    );
+  }
+}
 
 /// PCs on the local network that found this server and ask to join. One click approves them into a lab.
 class _JoinRequests extends StatelessWidget {

@@ -27,6 +27,8 @@ urdms:
   jwt-hours: 12
   # Folder with the Flutter web build that the server serves at "/".
   web-root: ${URDMS_WEB_ROOT:../controller-app/build/web}
+  # Website to copy Windows releases from into web-root/downloads (a lab server on the teacher's PC). Empty = off.
+  update-source: ${URDMS_UPDATE_SOURCE:}
   # Advertise the server on the LAN via mDNS (_urdms._tcp).
   mdns: ${URDMS_MDNS:true}
   # ICE servers sent to agents/consoles. Empty = LAN-only (host candidates).
