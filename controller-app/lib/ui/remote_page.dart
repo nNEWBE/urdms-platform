@@ -103,7 +103,12 @@ class _RemotePageState extends State<RemotePage> {
     });
     _rendererInit = () async {
       await _renderer.initialize();
-      _renderer.onResize = () => mounted ? setState(() {}) : null;
+      _renderer.onResize = () {
+        // On Windows onFirstFrameRendered does not fire, but the renderer learns the picture size from the first
+        // decoded frame: that is the moment the picture is on screen.
+        if (_pc != null && _renderer.videoWidth > 0) _markConnected();
+        if (mounted) setState(() {});
+      };
       _renderer.onFirstFrameRendered = _markConnected;
     }();
     await _rendererInit;
@@ -392,7 +397,10 @@ class _RemotePageState extends State<RemotePage> {
     int lastFrames = 0;
     double lastBufferSec = 0;
     double lastEmitted = 0;
-    _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+    // Until the picture is up, look every 250 ms so it shows the moment the first frame is decoded; after that
+    // the status line only needs a refresh every 2 s.
+    final connecting = !_connected;
+    _statsTimer = Timer.periodic(Duration(milliseconds: connecting ? 250 : 2000), (_) async {
       final pc = _pc;
       if (pc == null) return;
       try {
@@ -401,6 +409,10 @@ class _RemotePageState extends State<RemotePage> {
           if (r.type == 'inbound-rtp' && r.values['kind'] == 'video') {
             final bytes = (r.values['bytesReceived'] ?? 0) as num;
             final frames = (r.values['framesDecoded'] ?? 0) as num;
+            if (connecting) {
+              if (!_connected && frames > 0 && _renderer.videoWidth > 0) _markConnected();
+              continue;
+            }
             final bufferSec = ((r.values['jitterBufferDelay'] ?? 0) as num).toDouble();
             final emitted = ((r.values['jitterBufferEmittedCount'] ?? 0) as num).toDouble();
             final kbps = ((bytes.toInt() - lastBytes) * 8 / 2000).round();
