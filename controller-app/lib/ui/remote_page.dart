@@ -29,6 +29,10 @@ class _RemotePageState extends State<RemotePage> {
   // Picture size from the receiver's stats. The Windows renderer does not always report the size of the frames it
   // shows (videoWidth stays 0 in release builds), so this is the fallback for layout, input and "connected".
   int _statW = 0, _statH = 0;
+  // The remote stream holding the screen track. flutter_webrtc on Windows looks the stream up by id when it is
+  // attached, but registers remote streams a moment after onTrack: attached too early, the renderer silently gets
+  // no track and stays black while frames decode. So it is attached again until the renderer reports frames.
+  MediaStream? _videoStream;
   int get _vw => _renderer.videoWidth > 0 ? _renderer.videoWidth : _statW;
   int get _vh => _renderer.videoHeight > 0 ? _renderer.videoHeight : _statH;
   final _focus = FocusNode();
@@ -111,7 +115,7 @@ class _RemotePageState extends State<RemotePage> {
       _renderer.onResize = () {
         // On Windows onFirstFrameRendered does not fire, but the renderer learns the picture size from the first
         // decoded frame: that is the moment the picture is on screen.
-        if (_pc != null && _vw > 0) _markConnected();
+        if (_pc != null && _renderer.videoWidth > 0) _markConnected();
         if (mounted) setState(() {});
       };
       _renderer.onFirstFrameRendered = _markConnected;
@@ -197,6 +201,7 @@ class _RemotePageState extends State<RemotePage> {
     _connectWatchdog?.cancel();
     _connectHint?.cancel();
     _setState('Connected · waiting for the picture...');
+    _attachVideo();
     _startStats();
     _frameWatchdog?.cancel();
     // The first full picture over the relay starts at a cautious bitrate and can take several seconds.
@@ -238,6 +243,7 @@ class _RemotePageState extends State<RemotePage> {
     _early.clear();
     _renderer.srcObject = null;
     _statW = _statH = 0;
+    _videoStream = null;
     await Future.delayed(const Duration(milliseconds: 800));
     _retrying = false;
     if (!mounted) return;
@@ -307,6 +313,10 @@ class _RemotePageState extends State<RemotePage> {
       if (e.track.kind == 'video' || (kIsWeb && e.track.kind == 'audio')) {
         if (e.streams.isNotEmpty) {
           _renderer.srcObject = e.streams.first;
+          if (e.track.kind == 'video') {
+            _videoStream = e.streams.first;
+            Future.delayed(const Duration(milliseconds: 300), _attachVideo);
+          }
         }
         if (mounted) setState(() {});
       }
@@ -422,7 +432,14 @@ class _RemotePageState extends State<RemotePage> {
               if (mounted) setState(() {});
             }
             if (connecting) {
-              if (!_connected && frames > 0 && _vw > 0) _markConnected();
+              if (!_connected && frames > 0) {
+                // Frames decode but the renderer has not drawn one yet: (re)attach the stream.
+                if (_renderer.videoWidth > 0) {
+                  _markConnected();
+                } else {
+                  _attachVideo();
+                }
+              }
               continue;
             }
             final bufferSec = ((r.values['jitterBufferDelay'] ?? 0) as num).toDouble();
@@ -432,7 +449,7 @@ class _RemotePageState extends State<RemotePage> {
             // How long frames waited in this viewer's jitter buffer: the agent caps it via the
             // playout-delay header, so this should stay in single-digit to low-double-digit ms.
             final bufferMs = emitted > lastEmitted ? ((bufferSec - lastBufferSec) * 1000 / (emitted - lastEmitted)).round() : 0;
-            if (!_connected && frames > 0 && _vw > 0) _markConnected();
+            if (!_connected && frames > 0 && _renderer.videoWidth > 0) _markConnected();
             lastBytes = bytes.toInt();
             lastFrames = frames.toInt();
             lastBufferSec = bufferSec;
@@ -478,6 +495,13 @@ class _RemotePageState extends State<RemotePage> {
       clipBehavior: Clip.hardEdge,
       child: SizedBox(width: _vw.toDouble(), height: _vh.toDouble(), child: Texture(textureId: id)),
     );
+  }
+
+  /// Points the renderer at the screen stream again (see [_videoStream]). Harmless once it is attached.
+  void _attachVideo() {
+    final s = _videoStream;
+    if (s == null || !mounted || _connected || _renderer.textureId == null) return;
+    _renderer.srcObject = s;
   }
 
   void _setState(String s) {
@@ -942,6 +966,7 @@ class _RemotePageState extends State<RemotePage> {
     if (_fullscreen) setOsFullscreen(false); // leaving the page must never strand the app in full screen
     _renderer.srcObject = null;
     _statW = _statH = 0;
+    _videoStream = null;
     _renderer.dispose();
     _focus.dispose();
     _textCtl.dispose();
