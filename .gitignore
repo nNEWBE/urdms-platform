@@ -14,5 +14,10 @@ server/data/
 server/*.log
 agent-windows/dev-home/
 *.env
+*.pfx
+*.p12
+*.cer
+*.crt
+*.key
 **/hs_err_pid*.log
 **/replay_pid*.log

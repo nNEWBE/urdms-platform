@@ -138,6 +138,10 @@
     .platform .btn { align-self: flex-start; margin-top: auto; }
     .platform .alt { margin: 16px 0 0; font-size: .95rem; color: var(--quiet); }
     .platform .alt a { color: var(--ink); text-underline-offset: 3px; }
+    .note { margin: 16px 0 0; padding: 12px 14px; border: 1px solid var(--rule); border-radius: 12px; background: rgba(11,18,20,.6); font-size: .88rem; line-height: 1.5; color: var(--quiet); }
+    .note strong { color: var(--ink); font-weight: 600; }
+    .hash { margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; color: var(--quiet); word-break: break-all; }
+    .hash code { color: var(--teal); }
 
     footer { border-top: 1px solid var(--rule); padding: 36px 0 56px; color: var(--quiet); font-size: var(--s-1); }
     footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; }
@@ -261,6 +265,10 @@
             <li>Per-PC uninstall password and tamper protection</li>
           </ul>
           <a class="btn go" href="/downloads/URDMS-Setup.exe">Download for Windows <span class="size" data-size="windows"></span></a>
+          <div class="note">
+            <strong>Windows SmartScreen notice:</strong> Because this free build does not use a paid commercial signing certificate, Windows may show <em>&ldquo;Windows protected your PC&rdquo;</em> on first run. Click <strong>More info</strong> &rarr; <strong>Run anyway</strong> to install.
+            <div class="hash" data-hash="windows" hidden>SHA-256: <code></code></div>
+          </div>
         </div>
         <div class="platform">
           <h3><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17.6 9.48 19.44 6.3a.38.38 0 0 0-.66-.38l-1.87 3.23a11.43 11.43 0 0 0-9.82 0L5.22 5.92a.38.38 0 1 0-.66.38L6.4 9.48A10.78 10.78 0 0 0 1 18h22a10.78 10.78 0 0 0-5.4-8.52ZM7 15.25A1.25 1.25 0 1 1 8.25 14 1.25 1.25 0 0 1 7 15.25Zm10 0A1.25 1.25 0 1 1 18.25 14 1.25 1.25 0 0 1 17 15.25Z"/></svg>Android</h3>
@@ -298,6 +306,13 @@
       if (!m[k]) continue;
       document.querySelectorAll('[data-size="' + k + '"]').forEach(e => e.textContent = mb(m[k].size));
       document.querySelectorAll('[data-meta="' + k + '"]').forEach(e => e.textContent = ', version ' + m.version + ', ' + mb(m[k].size));
+      if (m[k].sha256) {
+        document.querySelectorAll('[data-hash="' + k + '"]').forEach(e => {
+          e.hidden = false;
+          const c = e.querySelector('code');
+          if (c) c.textContent = m[k].sha256;
+        });
+      }
     }
   }).catch(() => {});
 </script>

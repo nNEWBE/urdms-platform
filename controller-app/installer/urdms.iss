@@ -17,6 +17,18 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=URDMS
+AppPublisherURL=https://103-120-194-19.sslip.io/
+AppSupportURL=https://103-120-194-19.sslip.io/
+VersionInfoVersion={#AppVersion}.0
+VersionInfoCompany=URDMS
+VersionInfoDescription=URDMS Setup Installer
+VersionInfoProductName=URDMS
+VersionInfoProductVersion={#AppVersion}
+VersionInfoCopyright=URDMS
+#ifdef SignInstaller
+SignTool=urdms
+SignedUninstaller=yes
+#endif
 DefaultDirName={autopf}\URDMS
 DefaultGroupName=URDMS
 DisableProgramGroupPage=yes
