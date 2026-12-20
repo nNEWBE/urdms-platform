@@ -275,11 +275,8 @@ public final class ExamEnforcer {
             if (directAllow || childAllow) {
                 if (directAllow && (allowedMain == null || (long) w.w * w.h > (long) allowedMain.w * allowedMain.h)) allowedMain = w;
                 if (fg != null && fg.equals(w.hwnd)) fgAllowed = true;
-                if (directAllow && (u.GetWindowLong(w.hwnd, WinUser.GWL_STYLE) & 0x20000000) != 0) {
-                    if (!limited("min" + w.pid, 3000)) rep.report("MINIMIZE_ATTEMPT", "low", w.exe + " was minimised and has been restored");
-                    u.ShowWindow(w.hwnd, WinUser.SW_RESTORE);
-                    u.ShowWindow(w.hwnd, WinUser.SW_MAXIMIZE);
-                }
+                // Allowed apps may be minimised, restored and resized freely: every window that is not allowed is
+                // closed or killed anyway, so a minimised exam app only shows the (empty) desktop.
                 aiTitleCheck(w);
                 continue;
             }
@@ -301,13 +298,31 @@ public final class ExamEnforcer {
             if (!killed.add(w.pid)) continue; // already dealt with this process
             killProcess(w.pid, w.exe, "Window: " + (w.title.isBlank() ? w.cls : w.title));
         }
-        if (kiosk && !fgAllowed && allowedMain != null) {
-            // Something else (or nothing) has focus: put the exam program back in front.
-            if (fg != null && !isOwnWindow(fg) && !inStartup()) {
-                if (!limited("focus", 4000)) rep.report("FOCUS_LOST", "low", "Focus left the exam program (" + describe(fg) + ") and was returned");
+        // Kiosk: a foreign window took focus (one that is about to be closed, a dialog of another program, ...): put the
+        // exam program back in front. The desktop, taskbar, Alt+Tab switcher and the agent's own windows do not count,
+        // so a student can minimise the exam app, use the taskbar and switch between allowed apps. The window keeps
+        // the size the student gave it; a minimised one is only restored.
+        if (kiosk && !fgAllowed && allowedMain != null && fg != null && !isOwnWindow(fg) && !isShellSurface(fg) && !inStartup()) {
+            if (!limited("focus", 4000)) rep.report("FOCUS_LOST", "low", "Focus left the exam program (" + describe(fg) + ") and was returned");
+            if ((u.GetWindowLong(allowedMain.hwnd, WinUser.GWL_STYLE) & 0x20000000 /* WS_MINIMIZE */) != 0) {
+                u.ShowWindow(allowedMain.hwnd, WinUser.SW_RESTORE);
             }
-            u.ShowWindow(allowedMain.hwnd, WinUser.SW_MAXIMIZE);
             u.SetForegroundWindow(allowedMain.hwnd);
+        }
+    }
+
+    /** Window classes of the desktop, taskbars, Start/Alt+Tab hosts: having focus there is not leaving the exam. */
+    private static final Set<String> SHELL_SURFACES = Set.of("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+            "MultitaskingViewFrame", "XamlExplorerHostIslandWindow", "ForegroundStaging", "TaskListThumbnailWnd",
+            "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", "Windows.UI.Core.CoreWindow");
+
+    private static boolean isShellSurface(WinDef.HWND h) {
+        try {
+            char[] c = new char[128];
+            int n = User32.INSTANCE.GetClassName(h, c, c.length);
+            return n > 0 && SHELL_SURFACES.contains(new String(c, 0, n));
+        } catch (Throwable t) {
+            return false;
         }
     }
 
