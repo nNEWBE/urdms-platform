@@ -161,7 +161,14 @@ public final class BroadcastViewer {
     private void showWindow() {
         if (stopped) return;
         JFrame f = new JFrame("Shared screen - " + by);
-        f.setDefaultCloseOperation(lock ? WindowConstants.DO_NOTHING_ON_CLOSE : WindowConstants.DISPOSE_ON_CLOSE);
+        f.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        if (!lock) {
+            // The student closed the window: stop downloading pictures and tell the server (shown as "closed" to
+            // the admin, who can reopen it with Retry). A hidden window that keeps streaming helps nobody.
+            f.addWindowListener(new java.awt.event.WindowAdapter() {
+                @Override public void windowClosing(java.awt.event.WindowEvent e) { closedByStudent(); }
+            });
+        }
         JComponent view = new JComponent() {
             @Override protected void paintComponent(Graphics g0) {
                 Graphics2D g = (Graphics2D) g0;
@@ -220,12 +227,24 @@ public final class BroadcastViewer {
         }
     }
 
+    private void closedByStudent() {
+        synchronized (BroadcastViewer.class) {
+            if (stopped) return;
+            Log.info("Screen broadcast window closed by the user");
+            closeCode = 4010;
+            stop();
+            if (active == this) active = null;
+        }
+    }
+
+    private volatile int closeCode = 1000;
+
     private void stop() {
         if (stopped) return;
         stopped = true;
         reportStats(true);
         WebSocketClient c = ws;
-        if (c != null) try { c.close(); } catch (Exception ignored) { }
+        if (c != null) try { c.close(closeCode, closeCode == 4010 ? "closed by user" : "viewer closed"); } catch (Exception ignored) { }
         synchronized (decodeSignal) { decodeSignal.notifyAll(); }
         SwingUtilities.invokeLater(() -> {
             if (frontTimer != null) frontTimer.stop();

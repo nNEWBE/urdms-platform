@@ -190,4 +190,71 @@ class BroadcastTest {
             call(HttpMethod.POST, "/api/broadcast/stop", admin, null, 200);
         }
     }
+
+    private String waitFor(Client c, String what) throws Exception {
+        for (int i = 0; i < 20; i++) {
+            String t = c.texts.poll(1, TimeUnit.SECONDS);
+            if (t != null && t.contains(what)) return t;
+        }
+        return null;
+    }
+
+    private JsonNode target(JsonNode status, long deviceId) {
+        for (JsonNode t : status.get("targets")) if (t.get("deviceId").asLong() == deviceId) return t;
+        return null;
+    }
+
+    @Test
+    void pickedPcsStatesRetryAndExclusion() throws Exception {
+        String admin = login("admin", "admin123");
+        Device a = device("pick-a", "Lab P", "tok-pa");
+        Device b = device("pick-b", "Lab P", "tok-pb");
+        Device own = device("pick-own", "Lab P", "tok-own");
+        Device phone = device("pick-phone", "Lab P", "tok-phone");
+        phone.platform = "android";
+        devices.save(phone);
+        Client mainA = open("/ws/agent?token=tok-pa");
+        Client mainOwn = open("/ws/agent?token=tok-own");
+        Thread.sleep(500);
+        JsonNode st = call(HttpMethod.POST, "/api/broadcast/start", admin, Map.of(
+                "deviceIds", java.util.List.of(a.id, b.id, own.id, phone.id), "exclude", java.util.List.of(own.id), "lock", false), 200);
+        try {
+            String id = st.get("id").asText(), key = st.get("key").asText();
+            assertEquals(4, st.get("picked").asInt());
+            assertNotNull(waitFor(mainA, "broadcast_start"), "picked PC is invited");
+            assertNull(waitFor(mainOwn, "broadcast_start"), "the sharing admin's own PC is left out");
+
+            JsonNode s1 = call(HttpMethod.GET, "/api/broadcast", admin, null, 200);
+            assertEquals(2, s1.get("targets").size(), "own PC and the phone are not targets: " + s1);
+            assertEquals("connecting", target(s1, a.id).get("state").asText());
+            assertEquals("offline", target(s1, b.id).get("state").asText());
+
+            // a viewer of an older broadcast is turned away; the current one is let in and watches
+            assertEquals(4000, open("/ws/broadcast?device=tok-pa&id=old").closed.get(10, TimeUnit.SECONDS));
+            Client sender = open("/ws/broadcast?id=" + id + "&key=" + key);
+            Client pc = open("/ws/broadcast?device=tok-pa&id=" + id);
+            Thread.sleep(300);
+            sender.ws.sendBinary(ByteBuffer.wrap(frame(1, new byte[100])), true).get(10, TimeUnit.SECONDS);
+            assertNotNull(pc.frames.poll(10, TimeUnit.SECONDS));
+            pc.ws.sendText("{\"type\":\"stats\",\"fps\":2.5,\"latencyMs\":120,\"frames\":1}", true).get();
+            Thread.sleep(300);
+            JsonNode s2 = call(HttpMethod.GET, "/api/broadcast", admin, null, 200);
+            assertEquals("watching", target(s2, a.id).get("state").asText(), s2.toString());
+
+            // the student closes the window: shown as closed, a retry asks the PC to open it again
+            pc.ws.sendClose(4010, "closed by user").get(10, TimeUnit.SECONDS);
+            Thread.sleep(500);
+            assertEquals("closed", target(call(HttpMethod.GET, "/api/broadcast", admin, null, 200), a.id).get("state").asText());
+            mainA.texts.clear();
+            JsonNode s3 = call(HttpMethod.POST, "/api/broadcast/retry", admin, Map.of("deviceId", a.id), 200);
+            assertEquals("connecting", target(s3, a.id).get("state").asText());
+            assertNotNull(waitFor(mainA, "broadcast_start"), "retry re-invites the PC");
+            call(HttpMethod.POST, "/api/broadcast/retry", admin, Map.of("deviceId", b.id), 409); // offline
+            call(HttpMethod.POST, "/api/broadcast/retry", admin, Map.of("deviceId", own.id), 409); // excluded
+        } finally {
+            call(HttpMethod.POST, "/api/broadcast/stop", admin, null, 200);
+            mainA.ws.abort();
+            mainOwn.ws.abort();
+        }
+    }
 }

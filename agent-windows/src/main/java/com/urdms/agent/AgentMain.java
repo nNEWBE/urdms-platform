@@ -11,6 +11,7 @@ import javax.swing.*;
  *   java -jar urdms-agent.jar --pair URL CODE       (non-interactive pairing for scripted lab deployment)
  *   java -jar urdms-agent.jar --unpair              (forget server and token)
  *   java -jar urdms-agent.jar --broadcast-send URL ID   (share this screen with lab PCs; key on stdin)
+ *   java -jar urdms-agent.jar --list-sources            (monitors and windows that can be shared, as JSON)
  */
 public final class AgentMain {
     private AgentMain() {}
@@ -55,6 +56,11 @@ public final class AgentMain {
             AgentState.clear();
             System.out.println("Paired as device " + c.deviceId + ". Config: " + AgentConfig.file());
             if (!args[args.length - 1].equals("--run")) return;
+        }
+        if (args.length >= 1 && args[0].equals("--list-sources")) {
+            // Run by the console app to offer "share a screen or one window" (see ShareSources).
+            BroadcastSender.listSources();
+            System.exit(0);
         }
         if (args.length >= 3 && args[0].equals("--broadcast-send")) {
             // Run by the console app when an admin shares their screen with the lab (see BroadcastSender).

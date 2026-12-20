@@ -24,8 +24,10 @@ import java.util.Map;
 
 /**
  * The admin side of a screen broadcast, run by the console app:
- * {@code java -jar urdms-agent.jar --broadcast-send SERVER_URL BROADCAST_ID [--fps N] [--width PX] [--quality Q] [--monitor I]}
- * with the broadcast key as the first line on stdin (keys stay out of the process list).
+ * {@code java -jar urdms-agent.jar --broadcast-send SERVER_URL BROADCAST_ID [--fps N] [--width PX] [--quality Q]
+ * [--source monitor:I|window:HWND]} with the broadcast key as the first line on stdin (keys stay out of the process
+ * list). Later stdin lines: {@code stop}, or {@code source monitor:I|window:HWND} to switch what is shown.
+ * {@code --list-sources} prints the monitors and windows that can be shared as one JSON line.
  *
  * <p>Captures one monitor with AWT Robot, draws the mouse pointer, scales it down, and uploads it as JPEG over
  * one WebSocket; the server copies each frame to every lab PC. Unchanged screens are not re-sent (a still slide
@@ -38,31 +40,51 @@ public final class BroadcastSender {
 
     private BroadcastSender() {}
 
-    public static void main(String[] args) throws Exception {
+    /** {@code --list-sources}: one JSON line with monitors and windows, for the console's picker. */
+    public static void listSources() {
+        emit(ShareSources.list());
+    }
+
+    public static void main(String[] args) {
+        try {
+            run(args);
+        } catch (Throwable t) {
+            emit(Map.of("event", "error", "message", "Screen capture failed: " + t));
+            System.exit(3);
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
         String server = args[1].replaceAll("/+$", "");
         String id = args[2];
         double fps = 3;
         // 1366 px at quality 0.5 is ~50-70 KB per changed frame: ~1.5 Mbit/s at 3 frames/s on a busy screen,
         // nothing on a still one. A slower uplink lowers the frame rate by itself (busy frames are skipped).
-        int width = 1366, monitor = -1;
+        int width = 1366;
+        ShareSources.Source source = new ShareSources.Source("monitor", -1);
         float quality = 0.5f;
         for (int i = 3; i + 1 < args.length; i++) {
             switch (args[i]) {
                 case "--fps" -> fps = Math.max(0.2, Math.min(15, Double.parseDouble(args[++i])));
                 case "--width" -> width = Math.max(320, Math.min(3840, Integer.parseInt(args[++i])));
                 case "--quality" -> quality = (float) Math.max(0.2, Math.min(0.95, Double.parseDouble(args[++i])));
-                case "--monitor" -> monitor = Integer.parseInt(args[++i]);
+                case "--monitor" -> source = new ShareSources.Source("monitor", Integer.parseInt(args[++i]));
+                case "--source" -> source = ShareSources.Source.parse(args[++i]);
                 default -> { }
             }
         }
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         String key = in.readLine();
         if (key == null || key.isBlank()) { emit(Map.of("event", "error", "message", "no broadcast key on stdin")); System.exit(2); }
-        new BroadcastSender.Run(server, id, key.trim(), fps, width, quality, monitor, in).run();
+        new BroadcastSender.Run(server, id, key.trim(), fps, width, quality, source, in).run();
     }
 
-    static void emit(Map<String, ?> m) {
-        try { System.out.println(JSON.writeValueAsString(m)); System.out.flush(); } catch (Exception ignored) { }
+    /** UTF-8 whatever the console code page is: the console decodes these lines as UTF-8 (window titles). */
+    private static final java.io.PrintStream OUT =
+            new java.io.PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
+
+    static synchronized void emit(Map<String, ?> m) {
+        try { OUT.println(JSON.writeValueAsString(m)); OUT.flush(); } catch (Exception ignored) { }
     }
 
     static final class Run {
@@ -70,7 +92,7 @@ public final class BroadcastSender {
         final long periodMs;
         final int width;
         final float quality;
-        final int monitor;
+        volatile ShareSources.Source source;
         final BufferedReader stdin;
         volatile boolean done;
         volatile WebSocketClient ws;
@@ -78,20 +100,27 @@ public final class BroadcastSender {
         int seq;
         long sentFrames, sentBytes, skippedSame, skippedBusy, windowFrames, windowBytes, windowFrom = System.currentTimeMillis();
 
-        Run(String server, String id, String key, double fps, int width, float quality, int monitor, BufferedReader stdin) {
+        Run(String server, String id, String key, double fps, int width, float quality, ShareSources.Source source, BufferedReader stdin) {
             String wsb = server.startsWith("https://") ? "wss://" + server.substring(8)
                     : server.startsWith("http://") ? "ws://" + server.substring(7) : "ws://" + server;
             this.url = wsb + "/ws/broadcast?id=" + URLEncoder.encode(id, StandardCharsets.UTF_8)
                     + "&key=" + URLEncoder.encode(key, StandardCharsets.UTF_8);
             this.periodMs = Math.round(1000 / fps);
-            this.width = width; this.quality = quality; this.monitor = monitor; this.stdin = stdin;
+            this.width = width; this.quality = quality; this.source = source; this.stdin = stdin;
         }
 
         void run() throws Exception {
             Thread watch = new Thread(() -> {
                 try {
                     String l;
-                    while ((l = stdin.readLine()) != null) if (l.trim().equalsIgnoreCase("stop")) break;
+                    while ((l = stdin.readLine()) != null) {
+                        String t = l.trim();
+                        if (t.equalsIgnoreCase("stop")) break;
+                        if (t.toLowerCase().startsWith("source ")) {
+                            source = ShareSources.Source.parse(t.substring(7));
+                            emit(Map.of("event", "source", "source", source.toString()));
+                        }
+                    }
                 } catch (Exception ignored) { }
                 finish("stopped");
             }, "stdin-watch");
@@ -100,10 +129,8 @@ public final class BroadcastSender {
 
             connect();
             Robot robot = new Robot();
-            GraphicsDevice[] screens = GraphicsEnvironment.getLocalGraphicsEnvironment().getScreenDevices();
-            GraphicsDevice dev = monitor >= 0 && monitor < screens.length ? screens[monitor]
-                    : GraphicsEnvironment.getLocalGraphicsEnvironment().getDefaultScreenDevice();
-            Rectangle area = dev.getDefaultConfiguration().getBounds();
+            emit(Map.of("event", "source", "source", source.toString()));
+            String lastWarn = null;
             long[] lastSig = null;
             long lastSentAt = 0, nextAt = System.currentTimeMillis();
             ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
@@ -118,8 +145,36 @@ public final class BroadcastSender {
                 if (c == null || !c.isOpen()) { stats(); continue; }
                 if (c.hasBufferedData()) { skippedBusy++; stats(); continue; } // uplink still busy: skip, don't queue
                 long captured = System.currentTimeMillis();
-                BufferedImage full = robot.createScreenCapture(area);
-                drawPointer(full, area);
+                ShareSources.Source src = source;
+                BufferedImage full;
+                String warn = null;
+                if (src.isWindow()) {
+                    if (!ShareSources.exists(src.value())) {
+                        // The shared window was closed: fall back to the main screen rather than freezing.
+                        source = new ShareSources.Source("monitor", -1);
+                        emit(Map.of("event", "source", "source", source.toString(), "reason", "The shared window was closed; showing your screen"));
+                        continue;
+                    }
+                    full = ShareSources.iconic(src.value()) ? null : ShareSources.captureWindow(src.value());
+                    if (full == null) {
+                        warn = ShareSources.iconic(src.value()) ? "The shared window is minimized; students see the last picture"
+                                : "The shared window cannot be captured right now";
+                    } else {
+                        Rectangle b = ShareSources.bounds(src.value());
+                        Point cur = ShareSources.cursorPhysical();
+                        if (b != null && cur != null) drawPointer(full, b, cur);
+                    }
+                } else {
+                    Rectangle area = monitorArea((int) src.value());
+                    full = robot.createScreenCapture(area);
+                    PointerInfo pi = MouseInfo.getPointerInfo();
+                    if (pi != null) drawPointer(full, area, pi.getLocation());
+                }
+                if (!java.util.Objects.equals(warn, lastWarn)) {
+                    lastWarn = warn;
+                    emit(warn == null ? Map.of("event", "warn_clear") : Map.of("event", "warn", "message", warn));
+                }
+                if (full == null) { stats(); continue; }
                 int w = Math.min(width, full.getWidth());
                 int h = Math.max(1, (int) Math.round(full.getHeight() * (w / (double) full.getWidth())));
                 BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
@@ -171,12 +226,17 @@ public final class BroadcastSender {
             return s;
         }
 
-        static void drawPointer(BufferedImage img, Rectangle area) {
+        static Rectangle monitorArea(int index) {
+            GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
+            GraphicsDevice[] screens = ge.getScreenDevices();
+            GraphicsDevice dev = index >= 0 && index < screens.length ? screens[index] : ge.getDefaultScreenDevice();
+            return dev.getDefaultConfiguration().getBounds();
+        }
+
+        /** Draws an arrow at {@code m} (same coordinate space as {@code area}) when it is inside the area. */
+        static void drawPointer(BufferedImage img, Rectangle area, Point m) {
             try {
-                PointerInfo pi = MouseInfo.getPointerInfo();
-                if (pi == null) return;
-                Point m = pi.getLocation();
-                if (!area.contains(m)) return;
+                if (m == null || !area.contains(m)) return;
                 double sx = img.getWidth() / (double) area.width, sy = img.getHeight() / (double) area.height;
                 int x = (int) ((m.x - area.x) * sx), y = (int) ((m.y - area.y) * sy);
                 double k = Math.max(1, img.getWidth() / 1280.0);

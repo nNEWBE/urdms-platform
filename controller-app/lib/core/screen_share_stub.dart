@@ -4,9 +4,20 @@ class ShareSender {
 
   static bool get supported => false;
 
-  static Future<ShareSender> launch(String server, String id, String key,
-          {required double fps, required void Function(Map<String, dynamic>) onEvent}) async =>
-      throw UnsupportedError('Sharing your screen needs the Windows app.');
+  static int? ownDeviceId(String server) => null;
+
+  static Future<Map<String, dynamic>> listSources() async => const {'monitors': [], 'windows': []};
+
+  static Future<ShareSender> launch(
+    String server,
+    String id,
+    String key, {
+    required double fps,
+    required String source,
+    required void Function(ShareSender, Map<String, dynamic>) onEvent,
+  }) async => throw UnsupportedError('Sharing your screen needs the Windows app.');
+
+  void send(String line) {}
 
   void stop() {}
 }

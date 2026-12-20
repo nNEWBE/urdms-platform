@@ -15,7 +15,9 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/broadcast")
 public class BroadcastController {
-    public record StartReq(Long labId, Boolean lock) {}
+    /** {@code deviceIds}: share with exactly these PCs (labId is then ignored). {@code exclude}: never these (own PC). */
+    public record StartReq(Long labId, Boolean lock, java.util.List<Long> deviceIds, java.util.List<Long> exclude) {}
+    public record RetryReq(Long deviceId) {}
 
     private final ScreenBroadcast broadcast;
     private final LabRepository labs;
@@ -34,13 +36,15 @@ public class BroadcastController {
     @PreAuthorize("hasRole('ADMIN')")
     public Map<String, Object> start(@RequestBody(required = false) StartReq r) {
         String lab = null;
-        if (r != null && r.labId() != null) {
+        boolean picked = r != null && r.deviceIds() != null && !r.deviceIds().isEmpty();
+        if (!picked && r != null && r.labId() != null) {
             lab = labs.findById(r.labId()).map(l -> l.name)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No such lab"));
         }
         boolean lock = r == null || r.lock() == null || r.lock();
         try {
-            ScreenBroadcast.State s = broadcast.start(Current.name(), lab, lock);
+            ScreenBroadcast.State s = broadcast.start(Current.name(), lab, lock,
+                    picked ? r.deviceIds() : null, r == null ? null : r.exclude());
             Map<String, Object> m = new LinkedHashMap<>(broadcast.status(false));
             m.put("key", s.key());
             m.put("path", "/ws/broadcast");
@@ -48,6 +52,17 @@ public class BroadcastController {
         } catch (IllegalStateException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
         }
+    }
+
+    /** Asks one PC to open its viewer again (it did not join, or the student closed the window). */
+    @PostMapping("/retry")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> retry(@RequestBody RetryReq r) {
+        if (r == null || r.deviceId() == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "deviceId is required");
+        if (!broadcast.retry(r.deviceId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "That PC is offline or not part of this screen share");
+        }
+        return broadcast.status(true);
     }
 
     @PostMapping("/stop")

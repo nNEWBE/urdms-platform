@@ -52,7 +52,17 @@ public class ScreenBroadcast implements WebSocketConfigurer {
     /** Without a sender connected for this long, the broadcast ends by itself (console closed, PC lost network). */
     static long senderGraceMs = 30_000;
 
-    public record State(String id, String by, String lab, boolean lock, Instant startedAt, String key) {}
+    /**
+     * One running broadcast. {@code deviceIds} non-null = exactly these PCs (picked by hand, lab ignored);
+     * {@code exclude} = PCs never shown it (the sharing admin's own PC, so it does not mirror itself).
+     */
+    public record State(String id, String by, String lab, boolean lock, Instant startedAt, String key,
+                        Set<Long> deviceIds, Set<Long> exclude) {}
+
+    /** A PC that was told to open its viewer but has no viewer socket after this long is shown as failed. */
+    static long joinTimeoutMs = 20_000;
+    /** Close code an agent uses when the student closed the (non-locked) viewer window. */
+    static final int CLOSED_BY_USER = 4010;
 
     static final class Viewer {
         final WebSocketSession ws;
@@ -61,6 +71,7 @@ public class ScreenBroadcast implements WebSocketConfigurer {
         final AtomicReference<byte[]> pending = new AtomicReference<>();
         final AtomicBoolean busy = new AtomicBoolean();
         final AtomicLong sent = new AtomicLong(), dropped = new AtomicLong();
+        final long connectedAt = System.currentTimeMillis();
         volatile JsonNode stats;
         Viewer(WebSocketSession ws, Long deviceId, String who) { this.ws = ws; this.deviceId = deviceId; this.who = who; }
     }
@@ -79,6 +90,9 @@ public class ScreenBroadcast implements WebSocketConfigurer {
     private volatile long senderSeenAt;
     private volatile byte[] lastFrame;
     private final AtomicLong framesIn = new AtomicLong(), bytesIn = new AtomicLong();
+    /** Per broadcast: when each PC was (last) told to open its viewer, and which PCs' students closed it. */
+    private final Map<Long, Long> invitedAt = new ConcurrentHashMap<>();
+    private final Set<Long> closedByUser = ConcurrentHashMap.newKeySet();
     private final ArrayDeque<long[]> recent = new ArrayDeque<>(); // {arrivalMillis, bytes} for the last 10 s
 
     public ScreenBroadcast(Hub hub, DeviceRepository devices, JwtService jwt, AuditService audit, ObjectMapper json) {
@@ -91,11 +105,22 @@ public class ScreenBroadcast implements WebSocketConfigurer {
     public State current() { return cur; }
 
     boolean targets(State s, Device d) {
-        return s != null && (s.lab() == null || (d.lab != null && d.lab.trim().equalsIgnoreCase(s.lab())));
+        if (s == null || d == null || d.id == null) return false;
+        if (s.exclude().contains(d.id)) return false;
+        // Only the Windows agent has a viewer; phones and tablets would just show up as "failed".
+        if (d.platform != null && !d.platform.isBlank() && !"windows".equalsIgnoreCase(d.platform.trim())) return false;
+        if (s.deviceIds() != null) return s.deviceIds().contains(d.id);
+        return s.lab() == null || (d.lab != null && d.lab.trim().equalsIgnoreCase(s.lab()));
     }
 
-    /** Starts a broadcast; any broadcast already running by the same admin is replaced. */
-    public synchronized State start(String by, String lab, boolean lock) {
+    /** Starts a broadcast to all PCs or one lab; any broadcast already running by the same admin is replaced. */
+    public State start(String by, String lab, boolean lock) { return start(by, lab, lock, null, null); }
+
+    /**
+     * Starts a broadcast. {@code deviceIds} (non-empty) limits it to those PCs; {@code exclude} keeps PCs out
+     * (the console sends its own PC). Any broadcast already running by the same admin is replaced.
+     */
+    public synchronized State start(String by, String lab, boolean lock, Collection<Long> deviceIds, Collection<Long> exclude) {
         State old = cur;
         if (old != null) {
             if (!old.by().equalsIgnoreCase(by)) throw new IllegalStateException(old.by() + " is already sharing their screen");
@@ -103,9 +128,13 @@ public class ScreenBroadcast implements WebSocketConfigurer {
         }
         byte[] k = new byte[24];
         rnd.nextBytes(k);
+        Set<Long> picked = deviceIds == null || deviceIds.isEmpty() ? null : Set.copyOf(new HashSet<>(deviceIds));
+        Set<Long> ex = exclude == null ? Set.of() : Set.copyOf(new HashSet<>(exclude));
         State s = new State(Long.toString(rnd.nextLong() & Long.MAX_VALUE, 36), by,
-                lab == null || lab.isBlank() ? null : lab.trim(), lock, Instant.now(),
-                Base64.getUrlEncoder().withoutPadding().encodeToString(k));
+                picked != null || lab == null || lab.isBlank() ? null : lab.trim(), lock, Instant.now(),
+                Base64.getUrlEncoder().withoutPadding().encodeToString(k), picked, ex);
+        invitedAt.clear();
+        closedByUser.clear();
         cur = s;
         lastFrame = null;
         framesIn.set(0);
@@ -115,13 +144,37 @@ public class ScreenBroadcast implements WebSocketConfigurer {
         int n = 0;
         for (long id : hub.onlineIds()) {
             Device d = devices.findById(id).orElse(null);
-            if (d != null && targets(s, d) && hub.sendToAgent(id, startMsg(s))) n++;
+            if (d != null && targets(s, d) && hub.sendToAgent(id, startMsg(s))) { invitedAt.put(id, System.currentTimeMillis()); n++; }
         }
-        audit.log(by, "BROADCAST_START", s.lab() == null ? "all PCs" : "lab " + s.lab(),
+        audit.log(by, "BROADCAST_START", scope(s),
                 (lock ? "full screen, locked" : "window") + ", " + n + " PC(s) online");
         hub.broadcastTo(u -> true, statusEvent());
-        log.info("Screen broadcast {} started by {} to {} ({} PCs)", s.id(), by, s.lab() == null ? "all" : s.lab(), n);
+        log.info("Screen broadcast {} started by {} to {} ({} PCs)", s.id(), by, scope(s), n);
         return s;
+    }
+
+    private static String scope(State s) {
+        if (s.deviceIds() != null) return s.deviceIds().size() + " picked PC(s)";
+        return s.lab() == null ? "all PCs" : "lab " + s.lab();
+    }
+
+    /**
+     * Asks one PC to open its viewer again (it failed to join, or the student closed the window). Sends stop then
+     * start, which every agent version handles: the old viewer (if any) closes and a fresh one opens.
+     */
+    public synchronized boolean retry(long deviceId) {
+        State s = cur;
+        if (s == null) return false;
+        Device d = devices.findById(deviceId).orElse(null);
+        if (d == null || !targets(s, d)) return false;
+        for (Viewer v : viewers.values()) {
+            if (Objects.equals(v.deviceId, deviceId)) { viewers.remove(v.ws.getId()); closeQuietly(v.ws, new CloseStatus(4000, "restarting")); }
+        }
+        hub.sendToAgent(deviceId, Map.of("type", "broadcast_stop", "id", s.id()));
+        if (!hub.sendToAgent(deviceId, startMsg(s))) return false;
+        closedByUser.remove(deviceId);
+        invitedAt.put(deviceId, System.currentTimeMillis());
+        return true;
     }
 
     private Map<String, Object> startMsg(State s) {
@@ -140,7 +193,9 @@ public class ScreenBroadcast implements WebSocketConfigurer {
         viewers.clear();
         lastFrame = null;
         long secs = Math.max(0, Instant.now().getEpochSecond() - s.startedAt().getEpochSecond());
-        audit.log(by, "BROADCAST_STOP", s.lab() == null ? "all PCs" : "lab " + s.lab(),
+        invitedAt.clear();
+        closedByUser.clear();
+        audit.log(by, "BROADCAST_STOP", scope(s),
                 "started by " + s.by() + ", " + secs + " s, " + framesIn.get() + " frames"
                         + (reason == null ? "" : ", " + reason));
         hub.broadcastTo(u -> true, statusEvent());
@@ -152,7 +207,10 @@ public class ScreenBroadcast implements WebSocketConfigurer {
     void agentConnected(long deviceId) {
         State s = cur;
         if (s == null) return;
-        devices.findById(deviceId).filter(d -> targets(s, d)).ifPresent(d -> hub.sendToAgent(deviceId, startMsg(s)));
+        devices.findById(deviceId).filter(d -> targets(s, d)).ifPresent(d -> {
+            if (closedByUser.contains(deviceId)) return; // the student closed it; only a retry reopens it
+            if (hub.sendToAgent(deviceId, startMsg(s))) invitedAt.put(deviceId, System.currentTimeMillis());
+        });
     }
 
     @Scheduled(fixedDelay = 2000)
@@ -179,6 +237,7 @@ public class ScreenBroadcast implements WebSocketConfigurer {
         m.put("id", s.id());
         m.put("by", s.by());
         m.put("lab", s.lab());
+        m.put("picked", s.deviceIds() == null ? null : s.deviceIds().size());
         m.put("lock", s.lock());
         m.put("startedAt", s.startedAt().toString());
         WebSocketSession snd = sender;
@@ -207,8 +266,60 @@ public class ScreenBroadcast implements WebSocketConfigurer {
                 vs.add(e);
             }
             m.put("viewerList", vs);
+            m.put("targets", targetList(s));
         }
         return m;
+    }
+
+    /**
+     * One row per PC this broadcast is meant for, with what it is doing: watching (pictures arrive), connecting
+     * (told to open, or viewer open but no picture yet), failed (no viewer after {@link #joinTimeoutMs}), closed
+     * (the student closed the window) or offline.
+     */
+    private List<Map<String, Object>> targetList(State s) {
+        Set<Long> online = hub.onlineIds();
+        Map<Long, Viewer> byDevice = new HashMap<>();
+        for (Viewer v : viewers.values()) if (v.deviceId != null) byDevice.merge(v.deviceId, v, (a, b) -> a.connectedAt >= b.connectedAt ? a : b);
+        List<Device> ds = s.deviceIds() != null ? devices.findAllById(s.deviceIds()) : devices.findAll();
+        long now = System.currentTimeMillis();
+        boolean haveFrame = lastFrame != null;
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Device d : ds) {
+            if (!targets(s, d)) continue;
+            Map<String, Object> e = new LinkedHashMap<>();
+            e.put("deviceId", d.id);
+            e.put("name", Hub.deviceLabel(d));
+            e.put("lab", d.lab);
+            Viewer v = byDevice.get(d.id);
+            String state;
+            if (v != null) {
+                JsonNode st = v.stats;
+                long decoded = st == null ? 0 : st.path("frames").asLong();
+                if (decoded > 0 || (v.sent.get() > 0 && now - v.connectedAt > 8000)) state = "watching";
+                else state = "connecting";
+                if (st != null) {
+                    e.put("fps", st.path("fps").asDouble());
+                    long lat = st.path("latencyMs").asLong(-1);
+                    if (lat >= 0) e.put("latencyMs", lat);
+                }
+                e.put("sent", v.sent.get());
+                e.put("dropped", v.dropped.get());
+                if (!haveFrame) e.put("note", "waiting for the first picture");
+            } else if (closedByUser.contains(d.id)) {
+                state = "closed";
+            } else if (!online.contains(d.id)) {
+                state = "offline";
+            } else {
+                Long at = invitedAt.get(d.id);
+                state = at != null && now - at < joinTimeoutMs ? "connecting" : "failed";
+                if (at == null) e.put("note", "not asked yet");
+            }
+            e.put("state", state);
+            out.add(e);
+        }
+        out.sort(Comparator.comparing((Map<String, Object> e) -> String.valueOf(e.get("lab")))
+                .thenComparing(e -> String.valueOf(e.get("name"))));
+        return out;
     }
 
     private Map<String, Object> statusEvent() {
@@ -292,11 +403,18 @@ public class ScreenBroadcast implements WebSocketConfigurer {
             Viewer v;
             if (device != null) {
                 Device d = devices.findByTokenHash(Tokens.sha256(device)).orElse(null);
+                String wanted = q(s, "id");
+                if (d != null && wanted != null && !wanted.equals(st.id())) {
+                    // A viewer of an earlier broadcast reconnecting: end it; the agent is invited to the new one.
+                    closeQuietly(s, new CloseStatus(4000, "broadcast ended"));
+                    return;
+                }
                 if (d == null || !targets(st, d)) {
                     closeQuietly(s, CloseStatus.POLICY_VIOLATION.withReason("not part of this broadcast"));
                     return;
                 }
                 v = new Viewer(s, d.id, Hub.deviceLabel(d));
+                closedByUser.remove(d.id);
             } else {
                 UserPrincipal u = jwt.verify(token);
                 if (u == null) { closeQuietly(s, CloseStatus.POLICY_VIOLATION.withReason("invalid login")); return; }
@@ -330,7 +448,8 @@ public class ScreenBroadcast implements WebSocketConfigurer {
 
         @Override
         public void afterConnectionClosed(WebSocketSession s, CloseStatus status) {
-            viewers.remove(s.getId());
+            Viewer v = viewers.remove(s.getId());
+            if (v != null && v.deviceId != null && status.getCode() == CLOSED_BY_USER && cur != null) closedByUser.add(v.deviceId);
             if (s == sender) { sender = null; senderSeenAt = System.currentTimeMillis(); }
         }
     }
