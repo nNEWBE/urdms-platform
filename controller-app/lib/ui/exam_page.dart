@@ -24,6 +24,9 @@ class ExamPage extends StatefulWidget {
 class _ExamPageState extends State<ExamPage> {
   static const _profilesKey = 'urdms_exam_profiles_v1';
 
+  /// Program names typed in for scanned apps whose program the agent could not find, by app (kept across scans).
+  static const _manualExeKey = 'urdms_exam_manual_exes_v1';
+
   List<Map<String, dynamic>> _sessions = [];
 
   /// Live exam events live in a notifier so only the activity panel rebuilds on new events.
@@ -156,6 +159,7 @@ class _ExamPageState extends State<ExamPage> {
   void initState() {
     super.initState();
     _loadProfiles();
+    _loadManualExes();
     _reload();
     _poll = Timer.periodic(const Duration(seconds: 3), (_) => _reload());
     _sub = Live.I.events.listen((m) {
@@ -249,6 +253,35 @@ class _ExamPageState extends State<ExamPage> {
     } catch (_) {}
   }
 
+  /// App identity for remembered program names: the name without version numbers or "(x64)"-style notes.
+  static String _appIdent(Map app) => '${app['name'] ?? ''}'
+      .toLowerCase()
+      .replaceAll(RegExp(r'\(.*?\)'), ' ')
+      .replaceAll(RegExp(r'\bv?\d+([._-]\d+)*\b'), ' ')
+      .replaceAll(RegExp(r'[^a-z0-9+]+'), ' ')
+      .trim();
+
+  final Map<String, String> _manualExe = {};
+
+  Future<void> _loadManualExes() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      final raw = sp.getString(_manualExeKey);
+      if (raw == null || raw.isEmpty || !mounted) return;
+      setState(() {
+        _manualExe.addAll({
+          for (final e in (jsonDecode(raw) as Map).entries)
+            '${e.key}': '${e.value}',
+        });
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _saveManualExes() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(_manualExeKey, jsonEncode(_manualExe));
+  }
+
   Future<void> _saveProfiles() async {
     final sp = await SharedPreferences.getInstance();
     await sp.setString(_profilesKey, jsonEncode(_profiles));
@@ -339,14 +372,54 @@ class _ExamPageState extends State<ExamPage> {
   void _removeExe(String exeOrKey) =>
       setState(() => _allowed.remove(_normKey(exeOrKey)));
 
-  String? _detectedExeForApp(Map<String, dynamic> app) {
+  /// Programs running on the PC whose scan is shown (to match apps the agent found no program for).
+  List<String> get _viewRunning => _scans[_viewScanId]?.running ?? const [];
+
+  /// The program to allow for a scanned app: what you typed for it, what the agent found, a well-known name,
+  /// or a running program named like the app. Null when none is known.
+  String? _detectedExeForApp(
+    Map<String, dynamic> app, [
+    List<String>? running,
+  ]) {
+    final manual = _manualExe[_appIdent(app)];
+    if (manual != null && manual.isNotEmpty) return manual;
     final direct = '${app['exeName'] ?? ''}'.trim();
     if (direct.isNotEmpty) return direct;
     final nameLow = '${app['name'] ?? ''}'.toLowerCase();
     for (final e in _fallbackExeHints.entries) {
       if (nameLow.contains(e.key)) return e.value;
     }
+    final want = _appIdent(app).replaceAll(' ', '');
+    for (final exe in running ?? _viewRunning) {
+      final stem = exe
+          .toLowerCase()
+          .replaceAll(RegExp(r'\.exe$'), '')
+          .replaceAll(RegExp(r'[^a-z0-9+]'), '');
+      if (stem.length >= 4 &&
+          want.length >= 4 &&
+          (want == stem || want.startsWith(stem) || stem.startsWith(want))) {
+        return exe;
+      }
+    }
     return null;
+  }
+
+  /// All programs a scanned app stands for: Office is Word, Excel, PowerPoint, ...; most apps are one program.
+  List<String> _exesForApp(Map<String, dynamic> app, [List<String>? running]) {
+    if (_manualExe[_appIdent(app)] == null) {
+      final many = [
+        for (final e in (app['exeNames'] as List? ?? const [])) '$e',
+      ];
+      if (many.length > 1) return many;
+    }
+    final one = _detectedExeForApp(app, running);
+    return one == null ? const [] : [one];
+  }
+
+  bool _appAllowed(Map<String, dynamic> app) {
+    final exes = _exesForApp(app);
+    return exes.isNotEmpty &&
+        exes.every((e) => _allowed.containsKey(_normKey(e)));
   }
 
   /// Scans one selected, online PC: its installed apps and what is running on it now.
@@ -412,8 +485,8 @@ class _ExamPageState extends State<ExamPage> {
             Map<String, dynamic>.from(a as Map),
         ];
         apps.sort((a, b) {
-          final ea = _detectedExeForApp(a) != null ? 0 : 1;
-          final eb = _detectedExeForApp(b) != null ? 0 : 1;
+          final ea = _detectedExeForApp(a, running) != null ? 0 : 1;
+          final eb = _detectedExeForApp(b, running) != null ? 0 : 1;
           if (ea != eb) return ea - eb;
           return '${a['name']}'.toLowerCase().compareTo(
             '${b['name']}'.toLowerCase(),
@@ -443,26 +516,50 @@ class _ExamPageState extends State<ExamPage> {
 
   Future<void> _toggleScannedApp(Map<String, dynamic> app) async {
     final name = '${app['name'] ?? ''}'.trim();
-    final detected = _detectedExeForApp(app);
-    if (detected != null) {
-      final key = _normKey(detected);
-      if (_allowed.containsKey(key)) {
-        _removeExe(key);
-      } else {
-        _allowExe(detected, name);
-      }
+    final exes = _exesForApp(app);
+    if (exes.isEmpty) {
+      await _enterExeForApp(app);
       return;
     }
+    if (_appAllowed(app)) {
+      for (final e in exes) {
+        _removeExe(e);
+      }
+    } else {
+      for (final e in exes) {
+        _allowExe(
+          e,
+          exes.length > 1
+              ? '$name: ${e.toLowerCase().replaceAll('.exe', '')}'
+              : name,
+        );
+      }
+    }
+  }
+
+  /// Asks for the program of an app (when none was found, or to correct it), remembers it for this app on every
+  /// later scan, and allows it.
+  Future<void> _enterExeForApp(Map<String, dynamic> app) async {
+    final name = '${app['name'] ?? ''}'.trim();
+    final current = _detectedExeForApp(app);
     final guess =
-        '${name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '')}.exe';
+        current ?? '${_appIdent(app).split(' ').firstOrNull ?? ''}.exe';
     final entered = await prompt(
       context,
-      'Executable for $name',
-      label: 'Program .exe filename',
+      'Program for $name',
+      label:
+          'Program file name, e.g. ${guess == '.exe' ? 'app.exe' : guess} (see "Running now" above, or Task Manager > Details)',
       initial: guess == '.exe' ? '' : guess,
     );
-    if (entered == null || entered.trim().isEmpty || !mounted) return;
-    _allowExe(entered.trim(), name);
+    if (entered == null || !mounted) return;
+    final exe = _cleanExe(entered);
+    if (exe.isEmpty) return;
+    if (current != null && _normKey(current) != _normKey(exe)) {
+      _removeExe(current);
+    }
+    setState(() => _manualExe[_appIdent(app)] = exe);
+    unawaited(_saveManualExes());
+    _allowExe(exe, name);
   }
 
   void _addCustomExes() {
@@ -1767,9 +1864,11 @@ class _ExamPageState extends State<ExamPage> {
                         Divider(height: 1, color: context.line),
                     itemBuilder: (_, i) {
                       final app = filtered[i];
-                      final exe = _detectedExeForApp(app);
-                      final isAllowed =
-                          exe != null && _allowed.containsKey(_normKey(exe));
+                      final exes = _exesForApp(app);
+                      final exe = exes.firstOrNull;
+                      final manual = _manualExe.containsKey(_appIdent(app));
+                      final noProgram = exe == null && app['noProgram'] == true;
+                      final isAllowed = _appAllowed(app);
                       final iconKey = app['iconKey'];
                       return ListTile(
                         dense: true,
@@ -1777,6 +1876,7 @@ class _ExamPageState extends State<ExamPage> {
                           horizontal: 4,
                         ),
                         onTap: () => _toggleScannedApp(app),
+                        onLongPress: () => _enterExeForApp(app),
                         leading: (iconKey is String && iconKey.isNotEmpty)
                             ? ClipRRect(
                                 borderRadius: BorderRadius.circular(6),
@@ -1799,26 +1899,42 @@ class _ExamPageState extends State<ExamPage> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         subtitle: Text(
-                          exe ?? 'Program file not detected: tap to enter it',
+                          exe != null
+                              ? '${exes.join(', ')}${manual ? '  (entered by you)' : ''}'
+                              : noProgram
+                              ? 'Runtime or system component: no program to allow'
+                              : 'Program not found: tap to enter it',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 11.5,
-                            color: exe != null
+                            color: exe != null || noProgram
                                 ? context.cs.onSurfaceVariant
                                 : context.pal.warning,
                           ),
                         ),
-                        trailing: AppButton(
-                          isAllowed ? 'Allowed' : 'Allow',
-                          icon: isAllowed
-                              ? Icons.check_rounded
-                              : Icons.add_rounded,
-                          variant: isAllowed
-                              ? BtnVariant.secondary
-                              : BtnVariant.outline,
-                          compact: true,
-                          onPressed: () => _toggleScannedApp(app),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (exe != null)
+                              IconButton(
+                                tooltip: 'Change the program',
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(Icons.edit_outlined, size: 16),
+                                onPressed: () => _enterExeForApp(app),
+                              ),
+                            AppButton(
+                              isAllowed ? 'Allowed' : 'Allow',
+                              icon: isAllowed
+                                  ? Icons.check_rounded
+                                  : Icons.add_rounded,
+                              variant: isAllowed
+                                  ? BtnVariant.secondary
+                                  : BtnVariant.outline,
+                              compact: true,
+                              onPressed: () => _toggleScannedApp(app),
+                            ),
+                          ],
                         ),
                       );
                     },

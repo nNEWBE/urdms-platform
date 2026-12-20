@@ -177,6 +177,7 @@ public final class InstalledApps {
     /** Summary for the console (no raw uninstall command lines). */
     public static List<Map<String, Object>> summary() {
         List<Map<String, Object>> list = new ArrayList<>();
+        List<String> running = runningPaths();
         for (App a : scan()) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("appKey", a.key());
@@ -188,12 +189,24 @@ public final class InstalledApps {
             m.put("scope", a.scope());
             m.put("iconKey", AppIcons.keyFor(a));
             m.put("launchable", launchTarget(a) != null);
-            String exe = exeName(a);
+            String exe = exeName(a, running);
             if (exe != null) m.put("exeName", exe);
+            else if (noProgram(a)) m.put("noProgram", true);
+            List<String> suite = suiteExes(a);
+            if (suite.size() > 1) m.put("exeNames", suite); // Office: Word, Excel, PowerPoint, ... allowed together
             m.put("silentUninstall", a.isStore() || a.quietUninstallString() != null || isMsi(a.uninstallString()));
             list.add(m);
         }
         return list;
+    }
+
+    /** Full paths of the programs running now (this user's; others' paths are hidden), to match apps to their exe. */
+    static List<String> runningPaths() {
+        List<String> out = new ArrayList<>();
+        try {
+            ProcessHandle.allProcesses().forEach(ph -> ph.info().command().ifPresent(out::add));
+        } catch (Exception ignored) { }
+        return out;
     }
 
     /** Looks an app up in the last list built for the console (up to 15 minutes old); scans only when it is not there. Fast. */
@@ -319,63 +332,226 @@ public final class InstalledApps {
                 if (best != null) return best.toString();
             } catch (Exception ignored) { }
         }
-        // Start-menu shortcut named like the app
-        String nameLow = a.name().toLowerCase(Locale.ROOT);
-        String pd = System.getenv("ProgramData"), ad = System.getenv("APPDATA");
-        for (String root : new String[]{pd == null ? null : pd + "\\Microsoft\\Windows\\Start Menu\\Programs", ad == null ? null : ad + "\\Microsoft\\Windows\\Start Menu\\Programs"}) {
-            java.nio.file.Path rootDir = safePath(root);
-            if (rootDir == null) continue;
-            try (var w = java.nio.file.Files.walk(rootDir, 3)) {
-                var hit = w.filter(p -> {
-                    String f = p.getFileName().toString().toLowerCase(Locale.ROOT);
-                    return f.endsWith(".lnk") && (f.replace(".lnk", "").equals(nameLow) || nameLow.startsWith(f.replace(".lnk", "")) && f.length() > 8);
-                }).findFirst();
-                if (hit.isPresent()) return hit.get().toString();
-            } catch (Exception ignored) { }
-        }
-        return null;
+        List<String> links = startMenuLinks(a);
+        return links.isEmpty() ? null : links.get(0);
     }
 
-    /** Best-effort main executable file name (e.g. Code.exe, idea64.exe) for Exam mode allowlists. */
-    public static String exeName(App a) {
+    /**
+     * Start-menu shortcuts named like the app, best first: "Notepad++" for "Notepad++ (x64)", "7-Zip File Manager"
+     * for "7-Zip 26.06", "OneDrive" for "Microsoft OneDrive". Uninstall / readme / website links are left out.
+     */
+    static List<String> startMenuLinks(App a) {
+        String nameLow = a.name().toLowerCase(Locale.ROOT);
+        String want = normName(a.name());
+        String wantShort = want.startsWith("microsoft") ? want.substring(9) : want;
+        String pd = System.getenv("ProgramData"), ad = System.getenv("APPDATA");
+        TreeMap<Integer, List<String>> ranked = new TreeMap<>();
+        for (String root : new String[]{pd == null ? null : pd + "\\Microsoft\\Windows\\Start Menu\\Programs", ad == null ? null : ad + "\\Microsoft\\Windows\\Start Menu\\Programs"}) {
+            java.nio.file.Path rootDir = safePath(root);
+            if (rootDir == null || !java.nio.file.Files.isDirectory(rootDir)) continue;
+            try (var w = java.nio.file.Files.walk(rootDir, 3)) {
+                w.forEach(p -> {
+                    String f = p.getFileName().toString().toLowerCase(Locale.ROOT);
+                    if (!f.endsWith(".lnk")) return;
+                    String stem = f.substring(0, f.length() - 4);
+                    if (stem.matches(".*(uninstall|readme|help|website|documentation|manual|release notes|command prompt|license).*")) return;
+                    String n = normName(stem);
+                    int rank;
+                    if (stem.equals(nameLow) || n.equals(want)) rank = 0;
+                    else if (nameLow.startsWith(stem) && f.length() > 8) rank = 1;
+                    else if (want.length() >= 4 && n.length() >= 4 && (n.startsWith(want) || want.startsWith(n))) rank = 2;
+                    else if (wantShort.length() >= 5 && n.equals(wantShort)) rank = 3;
+                    else return;
+                    ranked.computeIfAbsent(rank, k -> new ArrayList<>()).add(p.toString());
+                });
+            } catch (Exception ignored) { }
+        }
+        List<String> out = new ArrayList<>();
+        ranked.values().forEach(out::addAll);
+        return out;
+    }
+
+    /**
+     * Best-effort main executable file name (e.g. Code.exe, idea64.exe, claude.exe) for Exam mode allowlists. Tries,
+     * in order: the Store package manifest, the launch target (a Start-menu shortcut is followed to its program),
+     * the registered icon, a running process inside the app's folder, then the most likely program in that folder
+     * (a few levels deep, preferring names like the app's).
+     */
+    public static String exeName(App a) { return exeName(a, List.of()); }
+
+    static String exeName(App a, List<String> runningPaths) {
         try {
+            if (a.isStore()) {
+                String e = storeExe(a);
+                if (e != null) return e;
+            }
+            if (noProgram(a)) return null;
+            List<String> suite = suiteExes(a);
+            if (!suite.isEmpty()) return suite.get(0);
             String t = launchTarget(a);
-            java.nio.file.Path tp = safePath(t);
-            if (tp != null && t.toLowerCase(Locale.ROOT).endsWith(".exe")) {
-                String fn = tp.getFileName().toString();
-                String low = fn.toLowerCase(Locale.ROOT);
-                if (!low.contains("unins") && !low.contains("setup") && !low.contains("crash")) return fn;
+            if (t != null && t.toLowerCase(Locale.ROOT).endsWith(".lnk")) t = ShellLinks.target(t);
+            String fn = programName(t);
+            if (fn != null) return fn;
+            fn = programName(iconFile(a));
+            if (fn != null) return fn;
+            for (String l : startMenuLinks(a)) {
+                fn = programName(ShellLinks.target(l));
+                if (fn != null) return fn;
             }
-            String icon = iconFile(a);
-            java.nio.file.Path ip = safePath(icon);
-            if (ip != null && icon.toLowerCase(Locale.ROOT).endsWith(".exe")) {
-                String fn = ip.getFileName().toString();
-                String low = fn.toLowerCase(Locale.ROOT);
-                if (!low.contains("unins") && !low.contains("setup") && !low.contains("crash")) return fn;
+            String dir = installPath(a);
+            if (dir != null && isInstallerCache(dir)) dir = folderByName(a.name());
+            if (dir == null || dir.isBlank()) return null;
+            String d = dir.toLowerCase(Locale.ROOT).replaceAll("[\\\\/]+$", "") + "\\";
+            String want = normName(a.name());
+            for (String rp : runningPaths) {
+                if (rp == null || !rp.toLowerCase(Locale.ROOT).startsWith(d)) continue;
+                String r = programName(rp);
+                if (r == null) continue;
+                String stem = normName(r.substring(0, r.length() - 4));
+                if (stem.length() >= 3 && (want.contains(stem) || stem.contains(want))) return r; // a running program named like the app
             }
-            java.nio.file.Path base = safePath(a.installLocation());
-            if (base != null) {
-                String want = a.name().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
-                java.nio.file.Path best = null;
-                long bestScore = -1;
-                for (java.nio.file.Path dir : new java.nio.file.Path[]{base, base.resolve("bin")}) {
-                    if (!java.nio.file.Files.isDirectory(dir)) continue;
-                    try (var ds = java.nio.file.Files.newDirectoryStream(dir, "*.exe")) {
-                        for (java.nio.file.Path p : ds) {
-                            String fn = p.getFileName().toString().toLowerCase(Locale.ROOT);
-                            if (fn.contains("unins") || fn.contains("setup") || fn.contains("update") || fn.contains("crash")
-                                    || fn.contains("helper") || fn.contains("elevat") || fn.contains("reporter")) continue;
-                            String stem = fn.replaceAll("\\.exe$", "").replaceAll("[^a-z0-9]", "");
-                            long score = java.nio.file.Files.size(p)
-                                    + (want.contains(stem) || (!stem.isEmpty() && stem.contains(want)) ? (1L << 40) : 0);
-                            if (score > bestScore) { bestScore = score; best = p; }
-                        }
-                    } catch (Exception ignored) { }
-                }
-                if (best != null) return best.getFileName().toString();
+            java.nio.file.Path best = bestExeIn(java.nio.file.Path.of(dir), a.name());
+            return best == null ? null : best.getFileName().toString();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** File name of {@code path} when it is a program a student would run (not an installer, updater or crash tool). */
+    static String programName(String path) {
+        java.nio.file.Path p = safePath(path);
+        if (p == null || p.getFileName() == null) return null;
+        String fn = p.getFileName().toString();
+        String low = fn.toLowerCase(Locale.ROOT);
+        if (!low.endsWith(".exe") || notAProgram(low)) return null;
+        String full = p.toString().toLowerCase(Locale.ROOT);
+        if (isInstallerCache(full)) return null; // installer copies
+        if (full.matches("[a-z]:\\\\windows\\\\.*")) return null; // cmd.exe, powershell.exe etc. say nothing about the app
+        return fn;
+    }
+
+    static boolean isInstallerCache(String path) {
+        String l = path.toLowerCase(Locale.ROOT);
+        return l.contains("\\package cache\\") || l.contains("\\windows\\installer") || l.contains("\\downloaded installations\\");
+    }
+
+    private static final String[] OFFICE_APPS = {"WINWORD.EXE", "EXCEL.EXE", "POWERPNT.EXE", "ONENOTE.EXE", "OUTLOOK.EXE", "MSACCESS.EXE", "MSPUB.EXE"};
+
+    /**
+     * Suites that are one registry entry but several programs (Microsoft Office: Word, Excel, PowerPoint, ...).
+     * The first is the main one; the console allows all of them together. Empty for ordinary apps.
+     */
+    static List<String> suiteExes(App a) {
+        String n = a.name().toLowerCase(Locale.ROOT);
+        boolean office = n.matches(".*(microsoft office|microsoft 365|office 365).*");
+        boolean visio = n.contains("visio"), project = n.matches(".*microsoft project.*");
+        if (!office && !visio && !project) return List.of();
+        List<String> want = office ? List.of(OFFICE_APPS) : List.of(visio ? "VISIO.EXE" : "WINPROJ.EXE");
+        List<String> found = new ArrayList<>();
+        for (String pf : new String[]{System.getenv("ProgramFiles"), System.getenv("ProgramFiles(x86)")}) {
+            if (pf == null) continue;
+            for (String sub : new String[]{"Microsoft Office\\root\\Office16", "Microsoft Office\\Office16", "Microsoft Office\\root\\Office15"}) {
+                java.nio.file.Path dir = java.nio.file.Path.of(pf, sub);
+                if (!java.nio.file.Files.isDirectory(dir)) continue;
+                for (String e : want) if (java.nio.file.Files.isRegularFile(dir.resolve(e)) && !found.contains(e)) found.add(e);
+            }
+        }
+        return found;
+    }
+
+    private static boolean notAProgram(String lowFileName) {
+        return lowFileName.matches(".*(unins|setup|install|update|updater|crash|report|helper|elevat|redist|vc_redist|dotnet-|"
+                + "squirrel|notification_helper|launcher_old|bugreport|diagnos|repair|createdump|wermgr|service|svc|"
+                + "clicktorun|telemetry|broker|watchdog).*");
+    }
+
+    /** The main program of a Store (MSIX) app: the Executable its manifest names for the Start-menu entry. */
+    static String storeExe(App a) {
+        try {
+            String loc = a.installLocation();
+            if (loc == null || loc.isBlank()) return null;
+            String xml = java.nio.file.Files.readString(java.nio.file.Path.of(loc, "AppxManifest.xml"));
+            String appId = a.appId() != null && a.appId().contains("!") ? a.appId().substring(a.appId().indexOf('!') + 1) : null;
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("<Application\\b([^>]*)>").matcher(xml);
+            String first = null;
+            while (m.find()) {
+                String attrs = m.group(1);
+                java.util.regex.Matcher ex = java.util.regex.Pattern.compile("\\bExecutable=\"([^\"]+)\"").matcher(attrs);
+                if (!ex.find()) continue;
+                String exe = ex.group(1).replace('/', '\\');
+                java.util.regex.Matcher id = java.util.regex.Pattern.compile("\\bId=\"([^\"]+)\"").matcher(attrs);
+                if (appId != null && id.find() && id.group(1).equalsIgnoreCase(appId)) return fileName(exe);
+                if (first == null) first = exe;
+            }
+            return first == null ? null : fileName(first);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String fileName(String path) {
+        int i = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+        return i >= 0 ? path.substring(i + 1) : path;
+    }
+
+    /**
+     * The most likely program in an app folder, up to 4 levels deep: a name like the app's wins (MSBuild.exe for
+     * "Build Tools", notepad++.exe for "Notepad++"), then programs in the folder itself or a bin folder, then size.
+     */
+    static java.nio.file.Path bestExeIn(java.nio.file.Path base, String appName) {
+        if (base == null || !java.nio.file.Files.isDirectory(base)) return null;
+        String low = base.toString().toLowerCase(Locale.ROOT);
+        if (low.matches("[a-z]:\\\\(windows|program files|program files \\(x86\\)|programdata)?\\\\?")) return null; // too broad
+        if (isInstallerCache(low) || low.matches(".*\\\\(microsoft|common files|microsoft shared|windowsapps)\\\\?")) return null;
+        String want = appName.toLowerCase(Locale.ROOT).replaceAll("\\(.*?\\)", " ").replaceAll("[^a-z0-9+ ]", " ").trim();
+        String wantJoined = want.replaceAll("[^a-z0-9+]", "");
+        List<String> words = new ArrayList<>();
+        for (String w : want.split("\\s+")) if (w.length() >= 3 && !w.matches("\\d.*|x64|x86|edition|microsoft|the|for|and|tools?|preview")) words.add(w);
+        java.nio.file.Path best = null;
+        long bestScore = Long.MIN_VALUE;
+        int[] seen = {0};
+        try (var w = java.nio.file.Files.walk(base, 4)) {
+            var it = w.iterator();
+            while (it.hasNext() && seen[0] < 4000) {
+                java.nio.file.Path p = it.next();
+                seen[0]++;
+                String fn = p.getFileName() == null ? "" : p.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (!fn.endsWith(".exe") || notAProgram(fn)) continue;
+                String stem = fn.substring(0, fn.length() - 4);
+                String stemJ = stem.replaceAll("[^a-z0-9+]", "");
+                int depth = base.relativize(p).getNameCount() - 1;
+                String parent = p.getParent() == null ? "" : p.getParent().getFileName().toString().toLowerCase(Locale.ROOT);
+                long score = 0;
+                if (!stemJ.isEmpty() && (stemJ.equals(wantJoined) || wantJoined.startsWith(stemJ) && stemJ.length() >= 3
+                        || stemJ.startsWith(wantJoined) && wantJoined.length() >= 3)) score += 1L << 44;
+                for (String wd : words) if (stem.contains(wd)) score += 1L << 42;
+                if (depth == 0) score += 1L << 41;
+                else if (parent.equals("bin") || parent.equals("app")) score += 1L << 40;
+                score -= (long) depth << 36;
+                try { score += Math.min(java.nio.file.Files.size(p), 1L << 35); } catch (Exception ignored) { }
+                if (score > bestScore) { bestScore = score; best = p; }
             }
         } catch (Exception ignored) { }
-        return null;
+        return best;
+    }
+
+    /** Runtimes, drivers, SDKs and updates: installed software with no program of its own to allow. */
+    static boolean noProgram(App a) {
+        String n = a.name().toLowerCase(Locale.ROOT);
+        return n.matches(".*(redistributable|runtime|visual studio installer|\\bsdk\\b|software development kit|driver|update health|hotfix|"
+                + "language pack|compatibility fix|addon|add-on|corefonts|editorfonts|vs_|webview2|\\bframework\\b|"
+                + "visual c\\+\\+|\\.net (desktop )?runtime|windows app runtime).*");
+    }
+
+    /** Lower-case letters and digits of a name without "(x64)"-style notes and trailing version numbers. */
+    static String normName(String name) {
+        StringBuilder keep = new StringBuilder();
+        String[] words = name.toLowerCase(Locale.ROOT).replaceAll("\\(.*?\\)", " ").trim().split("\\s+");
+        for (int i = 0; i < words.length; i++) {
+            if (i > 0 && words[i].matches("v?\\d+([._-]\\d+)*")) break;
+            keep.append(words[i]);
+        }
+        return keep.toString().replaceAll("[^a-z0-9+]", "");
     }
 
     /** The file the app's DisplayIcon points at (without ",index" and quotes), or null. */
