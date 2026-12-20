@@ -19,7 +19,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The live lock: every 400 ms it looks at the windows on screen, kills programs that are not on the allowed list,
- * keeps the allowed program in front and maximised, hides the taskbar, counts browser tabs, and a low-level
+ * keeps the allowed program in front and maximised, counts browser tabs, and a low-level
  * keyboard hook swallows Alt+Tab / Win key / Alt+F4 and friends. Everything it does is reported through the callback.
  */
 public final class ExamEnforcer {
@@ -119,7 +119,9 @@ public final class ExamEnforcer {
         extraBlocked.removeAll(allowed);
         maxTabs = st.path("maxTabs").asInt(0);
         kiosk = st.path("kiosk").asBoolean(true) && !allowed.isEmpty();
-        hideTaskbar = st.path("hideTaskbar").asBoolean(true);
+        // The Windows taskbar stays visible: blocking apps must only block those apps. Hiding it is opt-in only
+        // (an explicit "hideTaskbar": true), because a hidden taskbar is easily left behind on the student PC.
+        hideTaskbar = st.path("hideTaskbar").asBoolean(false);
     }
 
     private static String norm(String s) {
@@ -365,26 +367,38 @@ public final class ExamEnforcer {
 
     // ------------------------------------------------------------------ taskbar
 
-    private static boolean taskbarHidden;
-
     private void hideTaskbarNow() {
         User32 u = User32.INSTANCE;
-        for (String cls : new String[]{"Shell_TrayWnd", "Shell_SecondaryTrayWnd"}) {
-            WinDef.HWND h = u.FindWindow(cls, null);
-            if (h != null && u.IsWindowVisible(h)) { u.ShowWindow(h, WinUser.SW_HIDE); taskbarHidden = true; }
+        for (WinDef.HWND h : taskbars()) if (u.IsWindowVisible(h)) u.ShowWindow(h, WinUser.SW_HIDE);
+    }
+
+    /**
+     * Makes every taskbar (main and one per extra monitor) visible again. Safe to call at any time: earlier agent
+     * versions hid the taskbar during every exam, so this also runs when the agent starts and when an exam starts.
+     */
+    public static void showTaskbar() {
+        try {
+            User32 u = User32.INSTANCE;
+            for (WinDef.HWND h : taskbars()) {
+                if (!u.IsWindowVisible(h)) u.ShowWindow(h, WinUser.SW_SHOWNA);
+            }
+        } catch (Throwable t) {
+            Log.warn("Show taskbar: " + t.getMessage());
         }
     }
 
-    public static void showTaskbar() {
-        if (!taskbarHidden) {
-            // After a crash we do not know; showing an already visible taskbar is harmless.
-        }
+    /** All top-level taskbar windows of the signed-in user's shell. FindWindow alone only returns the first secondary one. */
+    private static List<WinDef.HWND> taskbars() {
+        List<WinDef.HWND> out = new ArrayList<>();
         User32 u = User32.INSTANCE;
-        for (String cls : new String[]{"Shell_TrayWnd", "Shell_SecondaryTrayWnd"}) {
-            WinDef.HWND h = u.FindWindow(cls, null);
-            if (h != null) u.ShowWindow(h, WinUser.SW_SHOW);
-        }
-        taskbarHidden = false;
+        u.EnumWindows((hwnd, data) -> {
+            char[] c = new char[64];
+            int n = u.GetClassName(hwnd, c, c.length);
+            String cls = n > 0 ? new String(c, 0, n) : "";
+            if (cls.equals("Shell_TrayWnd") || cls.equals("Shell_SecondaryTrayWnd")) out.add(hwnd);
+            return true;
+        }, null);
+        return out;
     }
 
     // ------------------------------------------------------------------ browser tabs (UI Automation helper)

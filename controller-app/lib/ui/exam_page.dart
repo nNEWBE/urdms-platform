@@ -6,7 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api.dart';
 import '../core/live.dart';
-import 'exam_alerts.dart';
+import 'exam_activity.dart';
 import 'kit.dart';
 import 'software_tab.dart';
 import 'theme.dart';
@@ -55,14 +55,17 @@ class _ExamPageState extends State<ExamPage> {
   bool _fwIps = false;
   bool _starting = false;
 
-  // PC app scanner & running process state
+  // App scanning: one result per scanned PC, always a PC the teacher selected in step 1.
   int? _scanDeviceId;
-  String? _scannedDeviceName;
-  bool _scanning = false;
-  List<Map<String, dynamic>>? _scannedApps;
-  List<String> _runningExes = [];
+  final Set<int> _scanning = {};
+  final Map<int, _PcScan> _scans = {};
+  int? _viewScanId;
   Map<String, String> _tags = {};
   String _scanCat = 'All';
+
+  /// Top tabs: 0 = PCs (running) / set up, 1 = activity log. [_logPc] filters the log to one PC.
+  int _tab = 0;
+  int? _logPc;
 
   static const _presets = <({String label, String exe})>[
     (label: 'Chrome', exe: 'chrome.exe'),
@@ -158,7 +161,7 @@ class _ExamPageState extends State<ExamPage> {
     _sub = Live.I.events.listen((m) {
       if (m['type'] == 'exam_violation' && mounted) {
         final next = [Map<String, dynamic>.from(m), ..._feed];
-        if (next.length > 300) next.removeRange(300, next.length);
+        if (next.length > 1000) next.removeRange(1000, next.length);
         _feedN.value = next;
       } else if (m['type'] == 'exam_changed') {
         _reload();
@@ -204,10 +207,11 @@ class _ExamPageState extends State<ExamPage> {
       final v = await Api.I.get(
         '/api/exam/violations${running.isEmpty ? '' : '?examId=${running.first['id']}'}',
       ) as List;
-      if (_defaults.isEmpty)
+      if (_defaults.isEmpty) {
         _defaults = Map<String, dynamic>.from(
           await Api.I.get('/api/exam/defaults') as Map,
         );
+      }
       if (!mounted) return;
       // The poll runs every 3s: only touch the UI when something actually changed.
       final sessions = [for (final s in a) Map<String, dynamic>.from(s as Map)];
@@ -345,28 +349,23 @@ class _ExamPageState extends State<ExamPage> {
     return null;
   }
 
-  Future<void> _scanPcApps([int? preferredId]) async {
-    final onlinePcs = Live.I.sortedDevices
-        .where((d) => d['online'] == true)
-        .toList();
-    if (onlinePcs.isEmpty) {
-      toast(context, 'No online PCs available to scan.', error: true);
+  /// Scans one selected, online PC: its installed apps and what is running on it now.
+  Future<void> _scanPcApps(int id) async {
+    final dev = Live.I.sortedDevices
+        .where((d) => d['id'] == id && d['online'] == true)
+        .firstOrNull;
+    if (dev == null || !_picked.contains(id)) {
+      toast(
+        context,
+        'Choose one of the selected, online PCs to scan.',
+        error: true,
+      );
       return;
     }
-    int? targetId = preferredId ?? _scanDeviceId;
-    if (targetId == null || !onlinePcs.any((d) => d['id'] == targetId)) {
-      final pickedOnline = onlinePcs
-          .where((d) => _picked.contains(d['id']))
-          .toList();
-      targetId =
-          (pickedOnline.isNotEmpty ? pickedOnline.first : onlinePcs.first)['id']
-              as int;
-    }
-    final targetDev = onlinePcs.firstWhere((d) => d['id'] == targetId);
-
+    final name = deviceLabel(dev);
     setState(() {
-      _scanDeviceId = targetId;
-      _scanning = true;
+      _scanning.add(id);
+      _scanDeviceId = id;
     });
     try {
       try {
@@ -376,25 +375,22 @@ class _ExamPageState extends State<ExamPage> {
         };
       } catch (_) {}
       if (!mounted) return;
-      final idToScan = targetId;
       Future<Map<String, dynamic>?> fetchProcs() async {
         try {
-          return await Api.I.command(idToScan, 'list_processes', {
-            'limit': 80,
-          }, 20);
+          return await Api.I.command(id, 'list_processes', {'limit': 80}, 20);
         } catch (_) {
           return null;
         }
       }
 
       final results = await Future.wait<dynamic>([
-        guard(context, () => Api.I.command(idToScan, 'list_apps', {}, 60)),
+        guard(context, () => Api.I.command(id, 'list_apps', {}, 60)),
         fetchProcs(),
       ]);
       if (!mounted) return;
       final r = results[0];
       final pr = results[1];
-      final seenRunning = <String>{};
+      final seen = <String>{};
       final running = <String>[];
       if (pr != null && pr['status'] == 'OK') {
         try {
@@ -405,17 +401,15 @@ class _ExamPageState extends State<ExamPage> {
                 ? rawName
                 : '$rawName.exe';
             final low = exe.toLowerCase();
-            if (_ignoredProcExes.contains(low) || seenRunning.contains(low))
-              continue;
-            seenRunning.add(low);
+            if (_ignoredProcExes.contains(low) || !seen.add(low)) continue;
             running.add(exe);
           }
         } catch (_) {}
       }
       if (r != null && r['status'] == 'OK') {
-        final rawList = jsonDecode(r['output']) as List;
         final apps = [
-          for (final a in rawList) Map<String, dynamic>.from(a as Map),
+          for (final a in jsonDecode(r['output']) as List)
+            Map<String, dynamic>.from(a as Map),
         ];
         apps.sort((a, b) {
           final ea = _detectedExeForApp(a) != null ? 0 : 1;
@@ -426,28 +420,24 @@ class _ExamPageState extends State<ExamPage> {
           );
         });
         setState(() {
-          _scannedApps = apps;
-          _runningExes = running;
-          _scannedDeviceName = deviceLabel(targetDev);
-          _scanning = false;
+          _scans[id] = _PcScan(
+            name: name,
+            apps: apps,
+            running: running,
+            at: DateTime.now(),
+          );
+          _viewScanId = id;
+          _scanCat = 'All';
+          _scanOpen = true;
         });
-        toast(
-          context,
-          'Scanned ${apps.length} apps from ${deviceLabel(targetDev)}',
-        );
-      } else {
-        setState(() {
-          _runningExes = running;
-          _scanning = false;
-        });
-        if (r != null)
-          toast(context, 'Scan failed: ${r['output']}', error: true);
+        toast(context, 'Scanned ${apps.length} apps on $name');
+      } else if (r != null) {
+        toast(context, 'Scan of $name failed: ${r['output']}', error: true);
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _scanning = false);
-        toast(context, 'Scan failed: $e', error: true);
-      }
+      if (mounted) toast(context, 'Scan of $name failed: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _scanning.remove(id));
     }
   }
 
@@ -571,8 +561,9 @@ class _ExamPageState extends State<ExamPage> {
       'All PCs are unlocked and their hosts, firewall and browser policies are restored.',
       ok: 'End exam',
       danger: true,
-    ))
+    )) {
       return;
+    }
     if (!mounted) return;
     await guard(
       context,
@@ -588,8 +579,9 @@ class _ExamPageState extends State<ExamPage> {
       'Release ${d['name']}?',
       'Unlock this PC and remove it from the exam.',
       ok: 'Release',
-    ))
+    )) {
       return;
+    }
     if (!mounted) return;
     await guard(
       context,
@@ -608,183 +600,395 @@ class _ExamPageState extends State<ExamPage> {
     );
   }
 
+  void _openLog(int? pcId) => setState(() {
+    _logPc = pcId;
+    _tab = 1;
+  });
+
   // ------------------------------------------------------------------ monitoring
 
   Widget _monitor(Map<String, dynamic> s) {
     final devs = (s['devices'] as List).cast<Map>();
-    final endsAt = s['endsAt'] == null
-        ? null
-        : DateTime.tryParse('${s['endsAt']}');
-    final wide = MediaQuery.sizeOf(context).width >= 1000;
-    final grid = GridView.builder(
-      padding: const EdgeInsets.all(12),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 300,
-        childAspectRatio: 1.35,
-        crossAxisSpacing: 10,
-        mainAxisSpacing: 10,
-      ),
-      itemCount: devs.length,
-      itemBuilder: (_, i) {
-        final d = devs[i];
-        final online = d['online'] == true;
-        final locked = d['locked'] == true;
-        return RepaintBoundary(
-          child: AppCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: Container(
-                    color: const Color(0xFF05070C),
-                    child: online
-                        ? ThumbBuilder(
-                            id: d['id'] as int,
-                            builder: (_, img, _) => img == null
-                                ? const Center(
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : Image.memory(
-                                    img,
-                                    fit: BoxFit.cover,
-                                    gaplessPlayback: true,
-                                    cacheWidth: 640,
-                                    filterQuality: FilterQuality.low,
-                                  ),
-                          )
-                        : const Center(
-                            child: Icon(
-                              Icons.power_settings_new_rounded,
-                              color: Colors.white38,
-                            ),
-                          ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${d['name']}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            Text(
-                              !online
-                                  ? 'OFFLINE'
-                                  : locked
-                                  ? 'Locked'
-                                  : 'Locking...',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: !online
-                                    ? context.pal.danger
-                                    : locked
-                                    ? context.pal.success
-                                    : context.pal.warning,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      ValueListenableBuilder<List<Map<String, dynamic>>>(
-                        valueListenable: _feedN,
-                        builder: (_, feed, _) {
-                          final n = feed
-                              .where(
-                                (v) =>
-                                    v['severity'] != 'info' &&
-                                    v['deviceId'] == d['id'],
-                              )
-                              .length;
-                          return n > 0
-                              ? AppBadge('$n', tone: BadgeTone.danger)
-                              : const SizedBox.shrink();
-                        },
-                      ),
-                      if (Api.I.isAdmin)
-                        IconButton(
-                          tooltip: 'Release this PC',
-                          icon: const Icon(Icons.lock_open_rounded, size: 18),
-                          onPressed: () => _release(s, d),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
+    final pad = pagePadding(context);
+    final pcs = [
+      for (final d in devs)
+        (id: d['id'] as int, name: '${d['name'] ?? 'PC ${d['id']}'}'),
+    ];
+    return Padding(
+      padding: EdgeInsets.fromLTRB(pad.left, pad.top, pad.right, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _examHeader(s, devs),
+          const SizedBox(height: 14),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: ValueListenableBuilder<List<Map<String, dynamic>>>(
+              valueListenable: _feedN,
+              builder: (_, feed, _) {
+                final alerts = feed
+                    .where((v) => v['severity'] != 'info')
+                    .length;
+                return AppTabs(
+                  labels: [
+                    'PCs (${devs.length})',
+                    alerts > 0
+                        ? 'Activity log ($alerts alerts)'
+                        : 'Activity log',
+                  ],
+                  index: _tab,
+                  onChanged: (i) => setState(() => _tab = i),
+                );
+              },
             ),
           ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: _tab == 0
+                ? _seatGrid(s, devs)
+                : Padding(
+                    padding: EdgeInsets.only(bottom: pad.bottom),
+                    child: ExamActivityLog(
+                      feed: _feedN,
+                      pcs: pcs,
+                      selectedPc: _logPc,
+                      onSelectPc: (id) => setState(() => _logPc = id),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Exam title, live status badges, the clock and the End button.
+  Widget _examHeader(Map<String, dynamic> s, List<Map> devs) {
+    final endsAt = DateTime.tryParse('${s['endsAt'] ?? ''}')?.toLocal();
+    final startedAt = DateTime.tryParse('${s['startedAt'] ?? ''}')?.toLocal();
+    final online = devs.where((d) => d['online'] == true).length;
+    final locked = devs.where((d) => d['locked'] == true).length;
+    final offline = devs.length - online;
+    final cfg = (s['config'] as Map?) ?? const {};
+    final apps = (cfg['allowedApps'] as List?)?.length ?? 0;
+    final narrow = MediaQuery.sizeOf(context).width < 760;
+    final by = '${s['startedBy'] ?? ''}';
+
+    final info = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Flexible(
+              child: Text(
+                '${s['title']}',
+                style: context.tt.titleLarge,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: 10),
+            const AppBadge('In progress', tone: BadgeTone.danger, dot: true),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          [
+            if (startedAt != null)
+              'Started ${_two(startedAt.hour)}:${_two(startedAt.minute)}',
+            if (by.isNotEmpty) 'by $by',
+          ].join(' '),
+          style: context.tt.bodySmall,
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            AppBadge(
+              '$locked of ${devs.length} PCs locked',
+              icon: Icons.lock_rounded,
+              tone: locked == devs.length
+                  ? BadgeTone.success
+                  : BadgeTone.warning,
+            ),
+            if (offline > 0)
+              AppBadge(
+                '$offline offline',
+                icon: Icons.cloud_off_rounded,
+                tone: BadgeTone.danger,
+              ),
+            ValueListenableBuilder<List<Map<String, dynamic>>>(
+              valueListenable: _feedN,
+              builder: (_, feed, _) {
+                final n = feed.where((v) => v['severity'] != 'info').length;
+                return n == 0
+                    ? const AppBadge(
+                        'No alerts',
+                        icon: Icons.verified_user_outlined,
+                        tone: BadgeTone.success,
+                      )
+                    : InkWell(
+                        onTap: () => _openLog(null),
+                        child: AppBadge(
+                          '$n alert${n == 1 ? '' : 's'}',
+                          icon: Icons.gpp_maybe_rounded,
+                          tone: BadgeTone.danger,
+                        ),
+                      );
+              },
+            ),
+            AppBadge(
+              apps == 0
+                  ? 'No apps allowed'
+                  : '$apps app${apps == 1 ? '' : 's'} allowed',
+              icon: Icons.apps_rounded,
+            ),
+          ],
+        ),
+      ],
+    );
+    final end = Api.I.isAdmin
+        ? AppButton(
+            'End exam',
+            icon: Icons.stop_circle_outlined,
+            variant: BtnVariant.destructive,
+            onPressed: () => _end(s),
+          )
+        : const SizedBox.shrink();
+    final icon = Container(
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        color: context.pal.danger.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(Radii.md),
+      ),
+      child: Icon(Icons.shield_rounded, color: context.pal.danger),
+    );
+    return AppCard(
+      child: narrow
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    icon,
+                    const SizedBox(width: 12),
+                    Expanded(child: info),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _ExamClock(startedAt: startedAt, endsAt: endsAt),
+                    ),
+                    end,
+                  ],
+                ),
+              ],
+            )
+          : Row(
+              children: [
+                icon,
+                const SizedBox(width: 14),
+                Expanded(child: info),
+                const SizedBox(width: 20),
+                _ExamClock(startedAt: startedAt, endsAt: endsAt),
+                const SizedBox(width: 20),
+                end,
+              ],
+            ),
+    );
+  }
+
+  /// One card per PC (seat): live screen, name, lock state, alert count.
+  Widget _seatGrid(Map<String, dynamic> s, List<Map> devs) {
+    if (devs.isEmpty) {
+      return const EmptyState(
+        Icons.desktop_windows_outlined,
+        'No PCs are left in this exam.',
+      );
+    }
+    return ValueListenableBuilder<List<Map<String, dynamic>>>(
+      valueListenable: _feedN,
+      builder: (_, feed, _) {
+        final alerts = <int, int>{};
+        final latest = <int, Map<String, dynamic>>{};
+        for (final v in feed) {
+          final id = v['deviceId'];
+          if (id is! int || v['severity'] == 'info') continue;
+          alerts.update(id, (x) => x + 1, ifAbsent: () => 1);
+          latest.putIfAbsent(id, () => v); // the feed is newest first
+        }
+        return GridView.builder(
+          padding: const EdgeInsets.only(bottom: 24),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 320,
+            childAspectRatio: 1.22,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+          ),
+          itemCount: devs.length,
+          itemBuilder: (_, i) {
+            final d = devs[i];
+            final id = d['id'] as int;
+            return RepaintBoundary(
+              child: _seatCard(s, d, alerts[id] ?? 0, latest[id]),
+            );
+          },
         );
       },
     );
-    final feed = Padding(
-      padding: const EdgeInsets.fromLTRB(0, 12, 12, 12),
-      child: LiveActivityPanel(feed: _feedN),
-    );
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Row(
-            children: [
-              const Icon(Icons.shield_rounded, color: Colors.redAccent),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('${s['title']}', style: context.tt.titleLarge),
-                    _Countdown(
-                      endsAt: endsAt,
-                      devices: devs.length,
-                      locked: devs.where((d) => d['locked'] == true).length,
-                    ),
-                  ],
+  }
+
+  Widget _seatCard(
+    Map<String, dynamic> s,
+    Map d,
+    int alerts,
+    Map<String, dynamic>? last,
+  ) {
+    final id = d['id'] as int;
+    final online = d['online'] == true;
+    final locked = d['locked'] == true;
+    final (status, color) = !online
+        ? ('Offline', context.pal.danger)
+        : locked
+        ? ('Locked', context.pal.success)
+        : ('Locking…', context.pal.warning);
+    return ExamPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Container(
+                  color: const Color(0xFF05070C),
+                  child: online
+                      ? ThumbBuilder(
+                          id: id,
+                          builder: (_, img, _) => img == null
+                              ? const Center(
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Image.memory(
+                                  img,
+                                  fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                  cacheWidth: 640,
+                                  filterQuality: FilterQuality.low,
+                                ),
+                        )
+                      : const Center(
+                          child: Icon(
+                            Icons.power_settings_new_rounded,
+                            color: Colors.white38,
+                            size: 30,
+                          ),
+                        ),
                 ),
-              ),
-              if (Api.I.isAdmin)
-                AppButton(
-                  'End exam',
-                  icon: Icons.stop_circle_outlined,
-                  variant: BtnVariant.destructive,
-                  compact: true,
-                  onPressed: () => _end(s),
-                ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: wide
-              ? Row(
-                  children: [
-                    Expanded(child: grid),
-                    SizedBox(width: 400, child: feed),
-                  ],
-                )
-              : Column(
-                  children: [
-                    Expanded(flex: 3, child: grid),
-                    Expanded(
-                      flex: 2,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 0, 0),
-                        child: feed,
+                if (alerts > 0)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Material(
+                      color: context.pal.danger,
+                      borderRadius: BorderRadius.circular(Radii.sm),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(Radii.sm),
+                        onTap: () => _openLog(id),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.gpp_maybe_rounded,
+                                size: 14,
+                                color: Colors.white,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                '$alerts',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
-                  ],
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+            child: Row(
+              children: [
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    color: color,
+                    shape: BoxShape.circle,
+                  ),
                 ),
-        ),
-      ],
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${d['name']}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.tt.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        last == null
+                            ? status
+                            : '$status · ${examEventLabel('${last['kind']}').title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.tt.bodySmall?.copyWith(
+                          color: last == null
+                              ? color
+                              : context.cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Activity for this PC',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.receipt_long_outlined, size: 18),
+                  onPressed: () => _openLog(id),
+                ),
+                if (Api.I.isAdmin)
+                  IconButton(
+                    tooltip: 'Release this PC from the exam',
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.lock_open_rounded, size: 18),
+                    onPressed: () => _release(s, d),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -793,25 +997,54 @@ class _ExamPageState extends State<ExamPage> {
   Widget _setup() {
     final last = _sessions.isEmpty ? null : _sessions.first;
     final wide = MediaQuery.sizeOf(context).width >= 960;
+    final pad = pagePadding(context);
+    final header = PageHeader(
+      'Exam mode',
+      subtitle: 'Lock lab PCs to the apps you allow, block AI tools, and watch every PC live.',
+      actions: [
+        AppTabs(
+          labels: const ['Set up', 'Activity log'],
+          index: _tab,
+          onChanged: (i) => setState(() => _tab = i),
+        ),
+        if (_tab == 0)
+          AppButton(
+            'Save profile',
+            icon: Icons.bookmark_add_outlined,
+            variant: BtnVariant.outline,
+            compact: true,
+            onPressed: _saveCurrentProfile,
+          ),
+      ],
+    );
 
-    return ListView(
-      padding: pagePadding(context),
-      children: [
-        PageHeader(
-          'Exam mode',
-          subtitle:
-              'Lock lab PCs down to approved apps during exams, block AI tools, and monitor violations live.'
-              '${last != null ? '  Last: ${last['title']} (${last['status'].toString().toLowerCase()}).' : ''}',
-          actions: [
-            AppButton(
-              'Save profile',
-              icon: Icons.bookmark_add_outlined,
-              variant: BtnVariant.outline,
-              compact: true,
-              onPressed: _saveCurrentProfile,
+    if (_tab == 1) {
+      return Padding(
+        padding: pad,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            header,
+            Expanded(
+              child: ExamActivityLog(
+                feed: _feedN,
+                pcs: const [],
+                selectedPc: _logPc,
+                onSelectPc: (id) => setState(() => _logPc = id),
+                title: last == null
+                    ? 'Recent exam activity'
+                    : 'Last exam: ${last['title']}',
+              ),
             ),
           ],
         ),
+      );
+    }
+
+    return ListView(
+      padding: pad,
+      children: [
+        header,
         if (_profiles.isNotEmpty) ...[
           Wrap(
             spacing: 8,
@@ -819,7 +1052,7 @@ class _ExamPageState extends State<ExamPage> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                'Saved profiles:',
+                'Saved profiles',
                 style: context.tt.labelMedium?.copyWith(
                   color: context.cs.onSurfaceVariant,
                 ),
@@ -836,10 +1069,10 @@ class _ExamPageState extends State<ExamPage> {
                 ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
         ],
 
-        // 1. Target PCs
+        // 1. PCs (seats)
         RepaintBoundary(
           child: ListenableBuilder(
             listenable: Live.I,
@@ -861,30 +1094,30 @@ class _ExamPageState extends State<ExamPage> {
             },
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
 
-        // 2. Exam details & Restrictions (responsive 2-col on desktop)
+        // 2. Details + 3. blocks
         RepaintBoundary(
           child: wide
               ? Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(flex: 6, child: _buildBasicsCard(context)),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 14),
                     Expanded(flex: 5, child: _buildSitesCard(context)),
                   ],
                 )
               : Column(
                   children: [
                     _buildBasicsCard(context),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     _buildSitesCard(context),
                   ],
                 ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
 
-        // 3. Allowed Apps + Live PC App Scanner
+        // 4. Allowed apps + per-PC scanner
         RepaintBoundary(
           child: ListenableBuilder(
             listenable: Live.I,
@@ -896,7 +1129,6 @@ class _ExamPageState extends State<ExamPage> {
         ),
         const SizedBox(height: 14),
 
-        // Launch bar
         ListenableBuilder(
           listenable: Live.I,
           builder: (context, _) => _buildStartBar(
@@ -905,17 +1137,6 @@ class _ExamPageState extends State<ExamPage> {
                 .where((d) => _picked.contains(d['id']) && d['online'] == true)
                 .length,
           ),
-        ),
-
-        const SizedBox(height: 16),
-        ValueListenableBuilder<List<Map<String, dynamic>>>(
-          valueListenable: _feedN,
-          builder: (context, feed, _) => feed.isEmpty
-              ? const SizedBox.shrink()
-              : SizedBox(
-                  height: 300,
-                  child: LiveActivityPanel(feed: _feedN, cap: 50),
-                ),
         ),
       ],
     );
@@ -931,14 +1152,15 @@ class _ExamPageState extends State<ExamPage> {
     return AppCard(
       title: '1. Choose PCs',
       description: _picked.isEmpty
-          ? '${onlinePcs.length} of ${devices.length} PCs online now.'
-          : '${_picked.length} selected ($selectedOnlineCount online). Offline PCs lock automatically as soon as they reconnect.',
+          ? '${onlinePcs.length} of ${devices.length} PCs are online. Tap a PC to add it to the exam.'
+          : '${_picked.length} selected, $selectedOnlineCount online. Offline PCs lock as soon as they reconnect.',
       trailing: Wrap(
         spacing: 6,
         runSpacing: 6,
         children: [
           AppButton(
-            'All online (${onlinePcs.length})',
+            'All online',
+            icon: Icons.done_all_rounded,
             variant: BtnVariant.secondary,
             compact: true,
             onPressed: onlinePcs.isEmpty
@@ -952,24 +1174,22 @@ class _ExamPageState extends State<ExamPage> {
               'Clear',
               variant: BtnVariant.ghost,
               compact: true,
-              onPressed: () => setState(() => _picked.clear()),
+              onPressed: () => setState(_picked.clear),
             ),
         ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (labs.isEmpty) const Text('No PCs paired yet.'),
+          if (labs.isEmpty)
+            Text('No PCs paired yet.', style: context.tt.bodySmall),
           for (final e in labs.entries) ...[
             Row(
               children: [
                 Text(e.key, style: context.tt.titleSmall),
                 const SizedBox(width: 8),
-                Text(
+                AppBadge(
                   '${e.value.where((d) => d['online'] == true).length}/${e.value.length} online',
-                  style: context.tt.bodySmall?.copyWith(
-                    color: context.cs.onSurfaceVariant,
-                  ),
                 ),
                 const Spacer(),
                 TextButton(
@@ -989,123 +1209,121 @@ class _ExamPageState extends State<ExamPage> {
                 ),
               ],
             ),
+            const SizedBox(height: 6),
             Wrap(
-              spacing: 6,
-              runSpacing: 6,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 for (final d in e.value)
-                  FilterChip(
-                    avatar: StatusDot(d['online'] == true, size: 8),
-                    label: Text(deviceLabel(d)),
+                  _SeatTile(
+                    name: deviceLabel(d),
+                    online: d['online'] == true,
                     selected: _picked.contains(d['id']),
-                    onSelected: (v) => setState(
-                      () => v
-                          ? _picked.add(d['id'] as int)
-                          : _picked.remove(d['id']),
-                    ),
+                    onTap: () => setState(() {
+                      final id = d['id'] as int;
+                      if (!_picked.remove(id)) _picked.add(id);
+                    }),
                   ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 14),
           ],
         ],
       ),
     );
   }
 
+  /// A labelled row of quick choices plus a small number box for any other value.
+  Widget _optionRow(
+    String label,
+    IconData icon,
+    TextEditingController c,
+    List<(int, String)> options,
+    String unit,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Icon(icon, size: 16, color: context.cs.onSurfaceVariant),
+            const SizedBox(width: 6),
+            Text(label, style: context.tt.labelLarge),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final (v, text) in options)
+              ChoiceChip(
+                label: Text(text),
+                selected: c.text.trim() == '$v',
+                onSelected: (_) => setState(() => c.text = '$v'),
+              ),
+            SizedBox(
+              width: 96,
+              child: TextField(
+                controller: c,
+                keyboardType: TextInputType.number,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(isDense: true, suffixText: unit),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   Widget _buildBasicsCard(BuildContext context) {
     return AppCard(
-      title: '2. Exam details & timer',
-      description: 'Title, duration and browser tab cap.',
+      title: '2. Exam details',
+      description: 'Name, time limit and browser tabs.',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          AppField('Exam title', controller: _title),
-          const SizedBox(height: 12),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AppField(
-                      'Duration (minutes)',
-                      controller: _minutes,
-                      keyboardType: TextInputType.number,
-                      helper: '0 = no auto-stop',
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final m in [30, 60, 90, 120, 0])
-                          ChoiceChip(
-                            label: Text(m == 0 ? 'No timer' : '${m}m'),
-                            selected: _minutes.text.trim() == '$m',
-                            onSelected: (_) =>
-                                setState(() => _minutes.text = '$m'),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    AppField(
-                      'Max browser tabs',
-                      controller: _tabs,
-                      keyboardType: TextInputType.number,
-                      helper: '0 = unlimited',
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final t in [1, 3, 0])
-                          ChoiceChip(
-                            label: Text(
-                              t == 0
-                                  ? 'Unlimited'
-                                  : '$t tab${t == 1 ? '' : 's'}',
-                            ),
-                            selected: _tabs.text.trim() == '$t',
-                            onSelected: (_) =>
-                                setState(() => _tabs.text = '$t'),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          AppField(
+            'Exam title',
+            controller: _title,
+            hint: 'e.g. CSE-101 Midterm',
           ),
+          const SizedBox(height: 16),
+          _optionRow('Time limit', Icons.timer_outlined, _minutes, const [
+            (30, '30 min'),
+            (60, '1 hour'),
+            (90, '1.5 hours'),
+            (120, '2 hours'),
+            (0, 'No limit'),
+          ], 'min'),
+          const SizedBox(height: 16),
+          _optionRow('Browser tabs', Icons.tab_outlined, _tabs, const [
+            (1, '1 tab'),
+            (3, '3 tabs'),
+            (0, 'No limit'),
+          ], 'tabs'),
           const SizedBox(height: 8),
           _Disclosure(
             title: 'More options',
-            summary: 'start page, student notice',
+            summary: 'start page, note for students',
             open: _moreOpen,
             onToggle: () => setState(() => _moreOpen = !_moreOpen),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 AppField(
-                  'Open when exam starts (optional)',
+                  'Open when the exam starts (optional)',
                   controller: _launch,
                   hint: 'https://exam.example.edu  or  chrome.exe https://exam.example.edu',
                 ),
                 const SizedBox(height: 10),
                 AppField(
-                  'Notice banner for students (optional)',
+                  'Note shown to students (optional)',
                   controller: _notice,
                   maxLines: 2,
-                  hint: 'e.g. Exam in progress — stay on the exam window.',
+                  hint: 'e.g. Stay on the exam window.',
                 ),
               ],
             ),
@@ -1213,44 +1431,35 @@ class _ExamPageState extends State<ExamPage> {
     BuildContext context,
     List<Map<String, dynamic>> onlinePcs,
   ) {
-    final scanTarget =
-        _scanDeviceId != null && onlinePcs.any((d) => d['id'] == _scanDeviceId)
+    // Scanning only ever targets one of the PCs the teacher selected in step 1.
+    final pickedOnline = onlinePcs
+        .where((d) => _picked.contains(d['id']))
+        .toList();
+    final int? scanTarget = pickedOnline.any((d) => d['id'] == _scanDeviceId)
         ? _scanDeviceId
-        : (onlinePcs.where((d) => _picked.contains(d['id'])).firstOrNull ??
-                  onlinePcs.firstOrNull)?['id']
-              as int?;
-
-    final allScanned = _scannedApps ?? const <Map<String, dynamic>>[];
-    final counts = <String, int>{};
-    for (final a in allScanned) {
-      counts.update(categoryOf(a, _tags), (v) => v + 1, ifAbsent: () => 1);
-    }
-    final q = _scanQuery.text.trim().toLowerCase();
-    final filtered = allScanned.where((a) {
-      if (_scanCat != 'All' && categoryOf(a, _tags) != _scanCat) return false;
-      if (q.isEmpty) return true;
-      final hay = '${a['name']} ${a['publisher'] ?? ''} ${a['exeName'] ?? ''}'
-          .toLowerCase();
-      return hay.contains(q);
-    }).toList();
+        : pickedOnline.length == 1
+        ? pickedOnline.first['id'] as int
+        : null;
+    final viewId = _scans.containsKey(_viewScanId)
+        ? _viewScanId
+        : _scans.keys.firstOrNull;
+    final busy = scanTarget != null && _scanning.contains(scanTarget);
 
     return AppCard(
-      title: '4. Allowed apps (everything else is closed)',
-      description: 'Only these programs stay open during the exam.',
+      title: '4. Allowed apps',
+      description: 'Only these programs stay open. Everything else is closed during the exam.',
       trailing: AppBadge(
-        '${_allowed.length} allowed',
+        _allowed.isEmpty ? 'None yet' : '${_allowed.length} allowed',
         tone: _allowed.isEmpty ? BadgeTone.warning : BadgeTone.accent,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (_allowed.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Text(
-                'No apps allowed yet — full kiosk lockdown (all non-Windows user apps will be closed).',
-                style: TextStyle(color: context.pal.warning, fontSize: 12.5),
-              ),
+            _note(
+              Icons.info_outline_rounded,
+              'No apps allowed yet: every user program on the PCs will be closed.',
+              context.pal.warning,
             )
           else
             Wrap(
@@ -1259,22 +1468,20 @@ class _ExamPageState extends State<ExamPage> {
               children: [
                 for (final e in _allowed.values)
                   InputChip(
-                    avatar: const Icon(
-                      Icons.check_circle_outline_rounded,
+                    avatar: Icon(
+                      Icons.check_circle_rounded,
                       size: 16,
+                      color: context.pal.success,
                     ),
-                    label: Text(
-                      e.label.toLowerCase() == e.exe.toLowerCase()
-                          ? e.exe
-                          : '${e.label} (${e.exe})',
-                    ),
+                    label: Text(e.label),
+                    tooltip: e.exe,
                     onDeleted: () => _removeExe(e.exe),
                   ),
               ],
             ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Text(
-            'Quick presets',
+            'Common apps',
             style: context.tt.labelMedium?.copyWith(
               color: context.cs.onSurfaceVariant,
             ),
@@ -1293,255 +1500,100 @@ class _ExamPageState extends State<ExamPage> {
                 ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Divider(height: 1, color: context.line),
           const SizedBox(height: 4),
           _Disclosure(
             title: 'Pick from a PC',
-            summary: _scannedApps == null
-                ? 'scan installed apps'
-                : '${allScanned.length} apps scanned',
+            summary: _scans.isEmpty
+                ? 'see the apps installed on one of the selected PCs'
+                : '${_scans.length} PC${_scans.length == 1 ? '' : 's'} scanned',
             open: _scanOpen,
             onToggle: () => setState(() => _scanOpen = !_scanOpen),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Scan apps from PC panel
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.apps_rounded,
-                          size: 18,
-                          color: context.pal.accent,
+                if (pickedOnline.isEmpty)
+                  _note(
+                    Icons.touch_app_outlined,
+                    _picked.isEmpty
+                        ? 'Select PCs in step 1 first, then scan one of them to pick from its installed apps.'
+                        : 'None of the selected PCs is online. Scanning needs an online PC.',
+                    context.cs.onSurfaceVariant,
+                  )
+                else
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          border: Border.all(color: context.line),
+                          borderRadius: BorderRadius.circular(Radii.md),
                         ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Scan installed apps',
-                          style: context.tt.labelLarge,
-                        ),
-                      ],
-                    ),
-                    if (onlinePcs.isNotEmpty)
-                      DropdownButton<int>(
-                        value: scanTarget,
-                        underline: const SizedBox.shrink(),
-                        items: [
-                          for (final d in onlinePcs)
-                            DropdownMenuItem<int>(
-                              value: d['id'] as int,
-                              child: Text(deviceLabel(d)),
-                            ),
-                        ],
-                        onChanged: _scanning
-                            ? null
-                            : (v) => setState(() => _scanDeviceId = v),
-                      ),
-                    AppButton(
-                      _scannedApps == null
-                          ? 'Scan apps from PC'
-                          : 'Rescan PC apps',
-                      icon: Icons.radar_rounded,
-                      variant: BtnVariant.secondary,
-                      compact: true,
-                      busy: _scanning,
-                      onPressed: onlinePcs.isEmpty || _scanning
-                          ? null
-                          : () => _scanPcApps(scanTarget),
-                    ),
-                    if (_scannedDeviceName != null)
-                      Text(
-                        'Scanned from $_scannedDeviceName (${allScanned.length} apps)',
-                        style: context.tt.bodySmall?.copyWith(
-                          color: context.cs.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
-                ),
-                // Live foreground apps + running executables detected on online target PC(s)
-                Builder(
-                  builder: (context) {
-                    final liveExes = <String>{};
-                    for (final d in onlinePcs) {
-                      if (_picked.isEmpty || _picked.contains(d['id'])) {
-                        final fg = '${d['foregroundApp'] ?? ''}'.trim();
-                        if (fg.isNotEmpty &&
-                            !_ignoredProcExes.contains(fg.toLowerCase())) {
-                          liveExes.add(fg);
-                        }
-                      }
-                    }
-                    for (final x in _runningExes) {
-                      liveExes.add(x);
-                    }
-                    if (liveExes.isEmpty) return const SizedBox.shrink();
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SizedBox(height: 10),
-                        Text(
-                          'Running on PC now (tap to allow)',
-                          style: context.tt.labelMedium?.copyWith(
-                            color: context.cs.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final exe in liveExes.take(18))
-                              FilterChip(
-                                avatar: Icon(
-                                  _allowed.containsKey(_normKey(exe))
-                                      ? Icons.check_rounded
-                                      : Icons.play_arrow_rounded,
-                                  size: 15,
-                                ),
-                                label: Text(
-                                  exe,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                                selected: _allowed.containsKey(_normKey(exe)),
-                                onSelected: (v) =>
-                                    v ? _allowExe(exe, exe) : _removeExe(exe),
+                        child: DropdownButton<int>(
+                          value: scanTarget,
+                          hint: const Text('Choose a selected PC'),
+                          underline: const SizedBox.shrink(),
+                          items: [
+                            for (final d in pickedOnline)
+                              DropdownMenuItem<int>(
+                                value: d['id'] as int,
+                                child: Text(deviceLabel(d)),
                               ),
                           ],
-                        ),
-                      ],
-                    );
-                  },
-                ),
-                if (_scannedApps != null) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _scanQuery,
-                          decoration: InputDecoration(
-                            prefixIcon: const Icon(Icons.search),
-                            hintText:
-                                'Search ${allScanned.length} scanned apps by name, publisher, or .exe',
-                            isDense: true,
-                          ),
-                          onChanged: (_) => setState(() {}),
+                          onChanged: (v) => setState(() => _scanDeviceId = v),
                         ),
                       ),
+                      AppButton(
+                        scanTarget != null && _scans.containsKey(scanTarget)
+                            ? 'Scan again'
+                            : 'Scan apps',
+                        icon: Icons.radar_rounded,
+                        variant: BtnVariant.secondary,
+                        compact: true,
+                        busy: busy,
+                        onPressed: scanTarget == null || busy
+                            ? null
+                            : () => _scanPcApps(scanTarget),
+                      ),
+                      if (scanTarget == null)
+                        Text(
+                          'Choose which PC to scan.',
+                          style: context.tt.bodySmall,
+                        ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    height: 36,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
+                if (viewId != null) ...[
+                  const SizedBox(height: 12),
+                  if (_scans.length > 1) ...[
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
                       children: [
-                        for (final c in ['All', ...kSoftwareCategories])
-                          Padding(
-                            padding: const EdgeInsets.only(right: 6),
-                            child: ChoiceChip(
-                              label: Text(
-                                '$c${c == 'All'
-                                    ? ' (${allScanned.length})'
-                                    : counts.containsKey(c)
-                                    ? ' (${counts[c]})'
-                                    : ''}',
-                              ),
-                              selected: _scanCat == c,
-                              onSelected: (_) => setState(() => _scanCat = c),
+                        for (final e in _scans.entries)
+                          InputChip(
+                            avatar: const Icon(
+                              Icons.desktop_windows_outlined,
+                              size: 16,
                             ),
+                            label: Text(
+                              '${e.value.name} · ${e.value.apps.length} apps',
+                            ),
+                            selected: e.key == viewId,
+                            showCheckmark: false,
+                            onPressed: () =>
+                                setState(() => _viewScanId = e.key),
+                            onDeleted: () =>
+                                setState(() => _scans.remove(e.key)),
                           ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    height: 280,
-                    decoration: BoxDecoration(
-                      border: Border.all(color: context.line),
-                      borderRadius: BorderRadius.circular(Radii.md),
-                    ),
-                    child: filtered.isEmpty
-                        ? const Center(
-                            child: Text('No scanned app matches this filter.'),
-                          )
-                        : ListView.separated(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, _) =>
-                                Divider(height: 1, color: context.line),
-                            itemBuilder: (_, i) {
-                              final app = filtered[i];
-                              final exe = _detectedExeForApp(app);
-                              final isAllowed =
-                                  exe != null &&
-                                  _allowed.containsKey(_normKey(exe));
-                              final iconKey = app['iconKey'];
-                              return ListTile(
-                                dense: true,
-                                onTap: () => _toggleScannedApp(app),
-                                leading:
-                                    (iconKey is String && iconKey.isNotEmpty)
-                                    ? ClipRRect(
-                                        borderRadius: BorderRadius.circular(6),
-                                        child: Image.network(
-                                          '${Api.I.baseUrl}/api/software/icons/$iconKey',
-                                          headers: {
-                                            'Authorization':
-                                                'Bearer ${Api.I.token}',
-                                          },
-                                          width: 28,
-                                          height: 28,
-                                          cacheWidth: 56,
-                                          errorBuilder: (_, _, _) => const Icon(
-                                            Icons.apps_rounded,
-                                            size: 22,
-                                          ),
-                                        ),
-                                      )
-                                    : const Icon(Icons.apps_rounded, size: 22),
-                                title: Text(
-                                  '${app['name']}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Text(
-                                  exe != null
-                                      ? '$exe${app['publisher'] != null ? ' · ${app['publisher']}' : ''}'
-                                      : 'No .exe detected automatically — click to enter .exe name',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: exe != null
-                                        ? context.cs.onSurfaceVariant
-                                        : context.pal.warning,
-                                  ),
-                                ),
-                                trailing: isAllowed
-                                    ? AppButton(
-                                        'Allowed',
-                                        icon: Icons.check_rounded,
-                                        variant: BtnVariant.secondary,
-                                        compact: true,
-                                        onPressed: () => _toggleScannedApp(app),
-                                      )
-                                    : AppButton(
-                                        'Allow',
-                                        icon: Icons.add_rounded,
-                                        variant: BtnVariant.outline,
-                                        compact: true,
-                                        onPressed: () => _toggleScannedApp(app),
-                                      ),
-                              );
-                            },
-                          ),
-                  ),
+                    const SizedBox(height: 10),
+                  ],
+                  _scanResults(context, viewId, _scans[viewId]!, onlinePcs),
                 ],
               ],
             ),
@@ -1552,7 +1604,7 @@ class _ExamPageState extends State<ExamPage> {
             children: [
               Expanded(
                 child: AppField(
-                  'Add custom program (.exe)',
+                  'Add a program by .exe name',
                   controller: _customExe,
                   hint: 'e.g. idea64.exe, eclipse.exe, codeblocks.exe',
                   onSubmitted: (_) => _addCustomExes(),
@@ -1560,12 +1612,217 @@ class _ExamPageState extends State<ExamPage> {
               ),
               const SizedBox(width: 8),
               AppButton(
-                'Add program',
+                'Add',
                 icon: Icons.add_rounded,
                 variant: BtnVariant.secondary,
                 onPressed: _addCustomExes,
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _note(IconData icon, String text, Color color) => Padding(
+    padding: const EdgeInsets.only(bottom: 4),
+    child: Row(
+      children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: context.tt.bodySmall?.copyWith(color: color),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  /// The scanned app list of one PC, labelled with that PC's name.
+  Widget _scanResults(
+    BuildContext context,
+    int id,
+    _PcScan scan,
+    List<Map<String, dynamic>> onlinePcs,
+  ) {
+    final counts = <String, int>{};
+    for (final a in scan.apps) {
+      counts.update(categoryOf(a, _tags), (v) => v + 1, ifAbsent: () => 1);
+    }
+    final q = _scanQuery.text.trim().toLowerCase();
+    final filtered = scan.apps.where((a) {
+      if (_scanCat != 'All' && categoryOf(a, _tags) != _scanCat) return false;
+      if (q.isEmpty) return true;
+      return '${a['name']} ${a['publisher'] ?? ''} ${a['exeName'] ?? ''}'
+          .toLowerCase()
+          .contains(q);
+    }).toList();
+    final live = <String>{...scan.running};
+    final dev = onlinePcs.where((d) => d['id'] == id).firstOrNull;
+    final fg = '${dev?['foregroundApp'] ?? ''}'.trim();
+    if (fg.isNotEmpty && !_ignoredProcExes.contains(fg.toLowerCase())) {
+      live.add(fg);
+    }
+    final at = scan.at;
+
+    return Container(
+      decoration: BoxDecoration(
+        border: Border.all(color: context.line),
+        borderRadius: BorderRadius.circular(Radii.md),
+      ),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.desktop_windows_outlined,
+                size: 18,
+                color: context.pal.accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Apps on ${scan.name}',
+                  style: context.tt.titleSmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(
+                '${scan.apps.length} apps · scanned ${_two(at.hour)}:${_two(at.minute)}',
+                style: context.tt.bodySmall,
+              ),
+            ],
+          ),
+          if (live.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Running on ${scan.name} now (tap to allow)',
+              style: context.tt.labelMedium?.copyWith(
+                color: context.cs.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final exe in live.take(18))
+                  FilterChip(
+                    label: Text(exe, style: const TextStyle(fontSize: 12)),
+                    selected: _allowed.containsKey(_normKey(exe)),
+                    onSelected: (v) =>
+                        v ? _allowExe(exe, exe) : _removeExe(exe),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          TextField(
+            controller: _scanQuery,
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search_rounded, size: 18),
+              hintText: 'Search apps on ${scan.name}',
+              isDense: true,
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 36,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                for (final c in ['All', ...kSoftwareCategories])
+                  if (c == 'All' || counts.containsKey(c))
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(
+                          '$c (${c == 'All' ? scan.apps.length : counts[c]})',
+                        ),
+                        selected: _scanCat == c,
+                        onSelected: (_) => setState(() => _scanCat = c),
+                      ),
+                    ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 280,
+            child: filtered.isEmpty
+                ? Center(
+                    child: Text(
+                      'No app matches this filter.',
+                      style: context.tt.bodySmall,
+                    ),
+                  )
+                : ListView.separated(
+                    itemCount: filtered.length,
+                    separatorBuilder: (_, _) =>
+                        Divider(height: 1, color: context.line),
+                    itemBuilder: (_, i) {
+                      final app = filtered[i];
+                      final exe = _detectedExeForApp(app);
+                      final isAllowed =
+                          exe != null && _allowed.containsKey(_normKey(exe));
+                      final iconKey = app['iconKey'];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                        ),
+                        onTap: () => _toggleScannedApp(app),
+                        leading: (iconKey is String && iconKey.isNotEmpty)
+                            ? ClipRRect(
+                                borderRadius: BorderRadius.circular(6),
+                                child: Image.network(
+                                  '${Api.I.baseUrl}/api/software/icons/$iconKey',
+                                  headers: {
+                                    'Authorization': 'Bearer ${Api.I.token}',
+                                  },
+                                  width: 28,
+                                  height: 28,
+                                  cacheWidth: 56,
+                                  errorBuilder: (_, _, _) =>
+                                      const Icon(Icons.apps_rounded, size: 22),
+                                ),
+                              )
+                            : const Icon(Icons.apps_rounded, size: 22),
+                        title: Text(
+                          '${app['name']}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          exe ?? 'Program file not detected: tap to enter it',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: exe != null
+                                ? context.cs.onSurfaceVariant
+                                : context.pal.warning,
+                          ),
+                        ),
+                        trailing: AppButton(
+                          isAllowed ? 'Allowed' : 'Allow',
+                          icon: isAllowed
+                              ? Icons.check_rounded
+                              : Icons.add_rounded,
+                          variant: isAllowed
+                              ? BtnVariant.secondary
+                              : BtnVariant.outline,
+                          compact: true,
+                          onPressed: () => _toggleScannedApp(app),
+                        ),
+                      );
+                    },
+                  ),
           ),
         ],
       ),
@@ -1611,20 +1868,127 @@ class _ExamPageState extends State<ExamPage> {
   }
 }
 
-class _Countdown extends StatefulWidget {
-  final DateTime? endsAt;
-  final int devices, locked;
-  const _Countdown({
-    required this.endsAt,
-    required this.devices,
-    required this.locked,
+String _two(int n) => n.toString().padLeft(2, '0');
+
+/// Result of scanning one PC.
+class _PcScan {
+  final String name;
+  final List<Map<String, dynamic>> apps;
+  final List<String> running;
+  final DateTime at;
+  const _PcScan({
+    required this.name,
+    required this.apps,
+    required this.running,
+    required this.at,
+  });
+}
+
+/// A selectable PC "seat" in the setup grid.
+class _SeatTile extends StatelessWidget {
+  final String name;
+  final bool online, selected;
+  final VoidCallback onTap;
+  const _SeatTile({
+    required this.name,
+    required this.online,
+    required this.selected,
+    required this.onTap,
   });
 
   @override
-  State<_Countdown> createState() => _CountdownState();
+  Widget build(BuildContext context) {
+    final accent = context.pal.accent;
+    return SizedBox(
+      width: 156,
+      child: Material(
+        color: selected
+            ? accent.withValues(alpha: 0.10)
+            : context.cs.surfaceContainer.withValues(alpha: 0.4),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(Radii.md),
+          side: BorderSide(
+            color: selected ? accent : context.line,
+            width: selected ? 1.5 : 1,
+          ),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Radii.md),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 9, 8, 9),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.desktop_windows_outlined,
+                  size: 20,
+                  color: selected ? accent : context.cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.tt.labelLarge?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: online
+                                  ? context.pal.success
+                                  : context.cs.onSurfaceVariant.withValues(
+                                      alpha: 0.5,
+                                    ),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            online ? 'Online' : 'Offline',
+                            style: context.tt.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                AnimatedOpacity(
+                  duration: const Duration(milliseconds: 120),
+                  opacity: selected ? 1 : 0,
+                  child: Icon(
+                    Icons.check_circle_rounded,
+                    size: 18,
+                    color: accent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-class _CountdownState extends State<_Countdown> {
+/// Time left (or elapsed, with no time limit) with a thin progress bar.
+class _ExamClock extends StatefulWidget {
+  final DateTime? startedAt, endsAt;
+  const _ExamClock({required this.startedAt, required this.endsAt});
+
+  @override
+  State<_ExamClock> createState() => _ExamClockState();
+}
+
+class _ExamClockState extends State<_ExamClock> {
   Timer? _t;
 
   @override
@@ -1639,20 +2003,77 @@ class _CountdownState extends State<_Countdown> {
     super.dispose();
   }
 
+  static String _fmt(int s) {
+    final h = s ~/ 3600, m = s ~/ 60 % 60, sec = s % 60;
+    return h > 0 ? '$h:${_two(m)}:${_two(sec)}' : '${_two(m)}:${_two(sec)}';
+  }
+
   @override
   Widget build(BuildContext context) {
-    String left = 'no timer';
-    if (widget.endsAt != null) {
-      final s = widget.endsAt!
-          .difference(DateTime.now())
-          .inSeconds
-          .clamp(0, 1 << 30);
-      left =
-          '${s ~/ 3600}:${(s ~/ 60 % 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')} left';
+    final now = DateTime.now();
+    final end = widget.endsAt, start = widget.startedAt;
+    final String big, label;
+    double? progress;
+    var color = context.cs.onSurface;
+    if (end != null) {
+      final left = end.difference(now).inSeconds.clamp(0, 1 << 30);
+      big = _fmt(left);
+      label = left == 0 ? 'time is up' : 'left';
+      if (start != null) {
+        final total = end.difference(start).inSeconds;
+        if (total > 0) progress = (1 - left / total).clamp(0.0, 1.0);
+      }
+      if (left <= 300) color = context.pal.danger;
+    } else {
+      big = start == null
+          ? '--:--'
+          : _fmt(now.difference(start).inSeconds.clamp(0, 1 << 30));
+      label = 'elapsed · no time limit';
     }
-    return Text(
-      '$left  ·  ${widget.locked}/${widget.devices} PCs locked',
-      style: context.tt.bodySmall,
+    return SizedBox(
+      width: 180,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                big,
+                style: context.mono(
+                  size: 26,
+                  weight: FontWeight.w600,
+                  color: color,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  label,
+                  style: context.tt.bodySmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          if (progress != null) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 5,
+                color: color == context.cs.onSurface
+                    ? context.pal.accent
+                    : color,
+                backgroundColor: context.cs.surfaceContainer,
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

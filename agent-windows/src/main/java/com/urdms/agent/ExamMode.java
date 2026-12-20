@@ -90,9 +90,9 @@ public final class ExamMode {
                     violation(rebooted ? "PC_RESTARTED" : "AGENT_KILLED", "high", (rebooted ? "The PC was restarted or shut down" : "The agent process was stopped")
                             + " during the exam (it was not running for " + gap + " s). The lock was restored automatically.");
                 }
-            } else if (Files.exists(backupFile())) {
-                restoreHkcu(); // an earlier exam was torn down half-way
-                ExamEnforcer.showTaskbar();
+            } else {
+                if (Files.exists(backupFile())) restoreHkcu(); // an earlier exam was torn down half-way
+                ExamEnforcer.showTaskbar(); // older agents hid it during exams; never leave a PC without one
             }
         } catch (Throwable t) {
             Log.warn("Exam resume failed: " + t.getMessage());
@@ -104,6 +104,7 @@ public final class ExamMode {
             return Map.of("summary", "Exam mode already running on this PC", "examId", state.path("examId").asText(), "systemLock", ExamSystem.isApplied());
         }
         if (state != null && enforcer != null) stopEnforcement();
+        ExamEnforcer.showTaskbar();
         ObjectNode st = a.deepCopy() instanceof ObjectNode o ? o : JSON.createObjectNode();
         long dur = a.path("durationMinutes").asLong(0);
         if (!st.has("endsAtMs") && dur > 0) st.put("endsAtMs", System.currentTimeMillis() + dur * 60_000);
@@ -142,6 +143,7 @@ public final class ExamMode {
         stopEnforcement();
         restoreHkcu();
         ExamEnforcer.showTaskbar();
+        timers.schedule(ExamEnforcer::showTaskbar, 1500, TimeUnit.MILLISECONDS); // after the enforcer's last tick
         Files.deleteIfExists(stateFile());
         Files.deleteIfExists(aliveFile());
         if (endTimer != null) endTimer.cancel(false);
