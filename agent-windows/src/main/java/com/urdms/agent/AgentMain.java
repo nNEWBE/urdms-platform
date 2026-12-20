@@ -183,6 +183,15 @@ public final class AgentMain {
 
         AgentConfig cfg = AgentConfig.load();
         if (!cfg.isPaired()) {
+            // An unpaired PC has nothing to start at logon (pairing turns it back on). A logon entry left behind by
+            // a removed pairing would otherwise pop the pairing dialog at every logon, so drop it, and when this is
+            // that logon start, exit without asking.
+            Autostart.apply(false);
+            if (java.util.Arrays.asList(args).contains(Autostart.LOGON_ARG)) {
+                System.out.println("Not paired - started at logon, nothing to do; auto-start removed.");
+                System.exit(0);
+                return;
+            }
             cfg = Pairing.dialog();
             if (cfg == null) {
                 System.out.println("Not paired - exiting.");

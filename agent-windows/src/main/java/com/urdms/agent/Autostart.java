@@ -47,8 +47,11 @@ public final class Autostart {
         return Files.isRegularFile(w) ? w.toString() : p.toString();
     }
 
+    /** Marks a start by the logon entry: an unpaired agent started that way exits quietly instead of asking to pair. */
+    static final String LOGON_ARG = "--logon";
+
     private static String arguments(Path jar) {
-        return "--enable-native-access=ALL-UNNAMED -Djdk.net.unixdomain.tmpdir=\"" + tmpDir() + "\" -jar \"" + jar + "\"";
+        return "--enable-native-access=ALL-UNNAMED -Djdk.net.unixdomain.tmpdir=\"" + tmpDir() + "\" -jar \"" + jar + "\" " + LOGON_ARG;
     }
 
     /** shell32!IsUserAnAdmin: true when this process runs elevated (or as an admin with UAC off). */
@@ -149,7 +152,7 @@ public final class Autostart {
         String args = arguments(jar);
         String existing = taskXml();
         boolean taskOk = existing != null && existing.contains(jar.toString()) && existing.contains(USERS_SID)
-                && existing.contains(command);
+                && existing.contains(command) && existing.contains(LOGON_ARG);
 
         if (isAdmin()) ensureFirewall();
         if (isAdmin() && !taskOk) {

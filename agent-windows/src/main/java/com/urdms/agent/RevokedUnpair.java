@@ -17,6 +17,8 @@ final class RevokedUnpair {
                 return false;
             }
             Log.info("Device removed by an administrator - unpairing");
+            // This user's logon entry lives in their own registry hive, which the SYSTEM watchdog below cannot see.
+            try { Autostart.apply(false); } catch (Throwable ignored) { }
             String r = WatchdogService.sendControl("REVOKED_UNPAIR", null); // SYSTEM watchdog, when protection is on
             if (r != null && r.startsWith("OK")) return true; // it stops this process
             AgentState.clear();
