@@ -7,7 +7,6 @@ import com.sun.jna.platform.win32.Advapi32Util;
 import com.sun.jna.platform.win32.WinReg;
 
 import javax.swing.*;
-import java.awt.*;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
@@ -28,8 +27,6 @@ public final class ExamMode {
     private static volatile ExamEnforcer enforcer;
     private static final ScheduledExecutorService timers = Executors.newScheduledThreadPool(2, r -> { Thread t = new Thread(r, "exam-timer"); t.setDaemon(true); return t; });
     private static ScheduledFuture<?> endTimer;
-    private static JWindow banner;
-    private static JLabel bannerText;
     private static final Deque<Map<String, Object>> outbox = new ConcurrentLinkedDeque<>();
     private static boolean flusherStarted;
     private static final Map<String, Integer> counts = new ConcurrentHashMap<>();
@@ -117,7 +114,6 @@ public final class ExamMode {
         applyHkcu(st);
         enforcer = new ExamEnforcer(st, ExamMode::violation);
         enforcer.start();
-        showBanner(st);
         long ends = st.path("endsAt").asLong(0);
         if (endTimer != null) endTimer.cancel(false);
         if (ends > 0) endTimer = timers.schedule(() -> {
@@ -147,7 +143,6 @@ public final class ExamMode {
         Files.deleteIfExists(stateFile());
         Files.deleteIfExists(aliveFile());
         if (endTimer != null) endTimer.cancel(false);
-        SwingUtilities.invokeLater(() -> { if (banner != null) { banner.dispose(); banner = null; } });
         if (!id.isEmpty()) post(Map.of("examId", id, "type", "EXAM_ENDED", "severity", "info", "detail", "Exam lock removed: " + why, "at", System.currentTimeMillis()));
         state = null;
         return "Exam mode is off (" + why + ")";
@@ -192,52 +187,6 @@ public final class ExamMode {
             if (!Elevation.post(c, "/api/agents/exam/event", ev)) return; // retry on the next tick (network may be down)
             outbox.poll();
         }
-    }
-
-    // ------------------------------------------------------------------ banner
-
-    private static void showBanner(JsonNode st) {
-        SwingUtilities.invokeLater(() -> {
-            try {
-                if (banner != null) banner.dispose();
-                banner = new JWindow();
-                banner.setAlwaysOnTop(true);
-                banner.setFocusableWindowState(false);
-                bannerText = new JLabel("", SwingConstants.CENTER);
-                bannerText.setForeground(Color.WHITE);
-                bannerText.setFont(bannerText.getFont().deriveFont(Font.BOLD, 13f));
-                bannerText.setBorder(BorderFactory.createEmptyBorder(5, 14, 5, 14));
-                banner.getContentPane().setBackground(new Color(0xB3, 0x26, 0x1E));
-                banner.getContentPane().add(bannerText);
-                updateBanner();
-                banner.pack();
-                Dimension scr = Toolkit.getDefaultToolkit().getScreenSize();
-                banner.setLocation(scr.width - banner.getWidth() - 12, 6);
-                banner.setVisible(true);
-                new javax.swing.Timer(1000, e -> { updateBanner(); if (banner != null) banner.toFront(); }).start();
-                String notice = st.path("notice").asText("");
-                String msg = "This is a supervised exam. This PC is monitored: your screen is visible to the examiner and every attempt to open "
-                        + "other programs, websites, new tabs, or to restart or shut down is recorded and reported."
-                        + (notice.isBlank() ? "" : "\n\n" + notice);
-                JOptionPane pane = new JOptionPane(msg, JOptionPane.WARNING_MESSAGE);
-                JDialog d = pane.createDialog("Exam in progress - monitored");
-                d.setAlwaysOnTop(true);
-                d.setModal(false);
-                d.setVisible(true);
-            } catch (Throwable t) { Log.warn("Banner failed: " + t.getMessage()); }
-        });
-    }
-
-    private static void updateBanner() {
-        if (state == null || bannerText == null) return;
-        long ends = state.path("endsAt").asLong(0);
-        String left = "";
-        if (ends > 0) {
-            long s = Math.max(0, (ends - System.currentTimeMillis()) / 1000);
-            left = String.format("   |   %d:%02d:%02d left", s / 3600, s / 60 % 60, s % 60);
-        }
-        bannerText.setText("EXAM MODE - this PC is monitored" + left);
-        if (banner != null) { banner.pack(); Dimension scr = Toolkit.getDefaultToolkit().getScreenSize(); banner.setLocation(scr.width - banner.getWidth() - 12, 6); }
     }
 
     // ------------------------------------------------------------------ starting the allowed app
