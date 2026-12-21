@@ -7,6 +7,7 @@
 #include <flutter/method_channel.h>
 
 #include <memory>
+#include <string>
 
 #include "win32_window.h"
 
@@ -31,10 +32,13 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
-  // "urdms/window": lets the remote-control page cover the whole monitor.
+  // "urdms/window": lets the console toggle fullscreen and post native Windows notifications.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
   void SetFullScreen(bool on);
+  void ShowNotification(const std::string& title, const std::string& body, bool warning);
+  void ClearNotification();
   bool fullscreen_ = false;
+  bool notify_icon_added_ = false;
   LONG_PTR saved_style_ = 0;
   WINDOWPLACEMENT saved_placement_{sizeof(WINDOWPLACEMENT)};
 };

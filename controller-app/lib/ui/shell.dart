@@ -95,8 +95,12 @@ class _ShellState extends State<Shell> {
     _sub = Live.I.events.listen((m) {
       if (!mounted) return;
       if (m['type'] == 'alert') {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        if (ExamAlerts.notifyWindows('URDMS Alert — ${m['device'] ?? 'Lab PC'}', '${m['message'] ?? ''}')) return;
+        final messenger = ScaffoldMessenger.of(context);
+        messenger.clearSnackBars();
+        messenger.showSnackBar(SnackBar(
           backgroundColor: context.pal.danger,
+          duration: const Duration(seconds: 4),
           content: Row(children: [
             Icon(Icons.warning_amber_rounded, color: context.cs.onError, size: 18),
             const SizedBox(width: 10),
@@ -105,11 +109,16 @@ class _ShellState extends State<Shell> {
           action: SnackBarAction(
             label: 'Open',
             textColor: context.cs.onError,
-            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: m['deviceId'] as int))),
+            onPressed: () {
+              messenger.hideCurrentSnackBar();
+              Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: m['deviceId'] as int)));
+            },
           ),
         ));
       } else if (m['type'] == 'exam_violation') {
         ExamAlerts.show(context, m, onOpen: () => Navigator.push(context, MaterialPageRoute(builder: (_) => DevicePage(deviceId: m['deviceId'] as int))));
+      } else if (m['type'] == 'exam_changed') {
+        ExamAlerts.clear(context);
       } else if (m['type'] == 'request_new') {
         final r = m['request'];
         toast(context, 'New request from ${r['deviceName']}: ${r['software']}');

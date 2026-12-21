@@ -1,11 +1,25 @@
 #include "flutter_window.h"
 
 #include <flutter/standard_method_codec.h>
+#include <shellapi.h>
 
 #include <optional>
+#include <string>
 #include <variant>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
+
+namespace {
+std::wstring Utf8ToWide(const std::string& s) {
+  if (s.empty()) return L"";
+  int len = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+  if (len <= 0) return L"";
+  std::wstring out(static_cast<size_t>(len - 1), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), len);
+  return out;
+}
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -39,6 +53,30 @@ bool FlutterWindow::OnCreate() {
         if (call.method_name() == "setFullScreen") {
           const auto* on = std::get_if<bool>(call.arguments());
           SetFullScreen(on != nullptr && *on);
+          result->Success();
+        } else if (call.method_name() == "notify") {
+          const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
+          std::string title = "URDMS";
+          std::string body;
+          bool warning = true;
+          if (args != nullptr) {
+            auto t_it = args->find(flutter::EncodableValue("title"));
+            if (t_it != args->end()) {
+              if (const auto* v = std::get_if<std::string>(&t_it->second)) title = *v;
+            }
+            auto b_it = args->find(flutter::EncodableValue("body"));
+            if (b_it != args->end()) {
+              if (const auto* v = std::get_if<std::string>(&b_it->second)) body = *v;
+            }
+            auto w_it = args->find(flutter::EncodableValue("warning"));
+            if (w_it != args->end()) {
+              if (const auto* v = std::get_if<bool>(&w_it->second)) warning = *v;
+            }
+          }
+          ShowNotification(title, body, warning);
+          result->Success(flutter::EncodableValue(true));
+        } else if (call.method_name() == "clearNotifications") {
+          ClearNotification();
           result->Success();
         } else {
           result->NotImplemented();
@@ -81,7 +119,45 @@ void FlutterWindow::SetFullScreen(bool on) {
   fullscreen_ = on;
 }
 
+void FlutterWindow::ShowNotification(const std::string& title,
+                                     const std::string& body, bool warning) {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) return;
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(NOTIFYICONDATAW);
+  nid.hWnd = hwnd;
+  nid.uID = 1001;
+  nid.uFlags = NIF_ICON | NIF_TIP;
+  nid.hIcon = LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
+  wcsncpy_s(nid.szTip, L"URDMS Console", _TRUNCATE);
+  if (!notify_icon_added_) {
+    if (Shell_NotifyIconW(NIM_ADD, &nid)) {
+      notify_icon_added_ = true;
+    }
+  }
+  nid.uFlags = NIF_INFO;
+  nid.dwInfoFlags = (warning ? NIIF_WARNING : NIIF_INFO) | NIIF_RESPECT_QUIET_TIME;
+  std::wstring wtitle = Utf8ToWide(title);
+  std::wstring wbody = Utf8ToWide(body);
+  wcsncpy_s(nid.szInfoTitle, wtitle.c_str(), _TRUNCATE);
+  wcsncpy_s(nid.szInfo, wbody.c_str(), _TRUNCATE);
+  Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void FlutterWindow::ClearNotification() {
+  if (!notify_icon_added_) return;
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) return;
+  NOTIFYICONDATAW nid{};
+  nid.cbSize = sizeof(NOTIFYICONDATAW);
+  nid.hWnd = hwnd;
+  nid.uID = 1001;
+  Shell_NotifyIconW(NIM_DELETE, &nid);
+  notify_icon_added_ = false;
+}
+
 void FlutterWindow::OnDestroy() {
+  ClearNotification();
   window_channel_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
